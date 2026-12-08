@@ -1,0 +1,174 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email == 'brighterdayscodelab@gmail.com' && request.auth.token.email_verified == true)
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Validation Blueprint: Student
+    function isValidStudent(data) {
+      return data.keys().hasAll([
+          'name',
+          'schoolName',
+          'score',
+          'avatarId',
+          'profileImageUrl',
+          'visibility',
+          'registeredBy',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name',
+          'schoolName',
+          'score',
+          'avatarId',
+          'profileImageUrl',
+          'visibility',
+          'registeredBy',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.schoolName is string && data.schoolName.size() >= 2 && data.schoolName.size() <= 120 &&
+        (data.score is int || data.score is float) && data.score >= 0 && data.score <= 100 &&
+        data.avatarId is string && data.avatarId.size() >= 1 && data.avatarId.size() <= 32 &&
+        data.avatarId.matches('^(avatar-[1-6]|custom-url|uploaded-image)$') &&
+        data.profileImageUrl is string && data.profileImageUrl.size() >= 1 && data.profileImageUrl.size() <= 80000 &&
+        data.profileImageUrl.matches('^(/src/assets/images/student_avatar_[1-6]_[0-9]+\\.jpg|https://[^\\s]+|data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$') &&
+        data.visibility is string && data.visibility in ['directory', 'private'] &&
+        data.registeredBy is string && isValidId(data.registeredBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: UserPreference
+    function isValidUserPreference(data, userId) {
+      return data.keys().hasAll(['uid', 'sampleSeeded', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'sampleSeeded', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.sampleSeeded is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    // Collection: /students/{studentId}
+    match /students/{studentId} {
+      allow get: if isSignedIn() && isValidId(studentId) && (
+        existing().registeredBy == request.auth.uid ||
+        existing().visibility == 'directory' ||
+        isAdmin()
+      );
+
+      allow list: if isSignedIn() && (
+        existing().registeredBy == request.auth.uid ||
+        existing().visibility == 'directory'
+      );
+
+      allow create: if isSignedIn() &&
+        isVerified() &&
+        isAdmin() &&
+        isValidId(studentId) &&
+        isValidStudent(incoming()) &&
+        incoming().registeredBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isVerified() &&
+        isValidId(studentId) &&
+        isValidStudent(incoming()) &&
+        incoming().registeredBy == existing().registeredBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'schoolName',
+            'score',
+            'avatarId',
+            'profileImageUrl',
+            'visibility',
+            'updatedAt'
+          ])) ||
+          (existing().visibility == 'directory' &&
+            incoming().visibility == existing().visibility &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name',
+              'schoolName',
+              'score',
+              'avatarId',
+              'profileImageUrl',
+              'updatedAt'
+            ]))
+        );
+
+      allow delete: if isSignedIn() &&
+        isVerified() &&
+        isValidId(studentId) &&
+        isAdmin();
+    }
+
+    // Collection: /userPreferences/{userId}
+    match /userPreferences/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isSignedIn() && existing().uid == request.auth.uid;
+
+      allow create: if isOwner(userId) &&
+        isVerified() &&
+        isValidId(userId) &&
+        isValidUserPreference(incoming(), userId) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId) &&
+        isVerified() &&
+        isValidId(userId) &&
+        isValidUserPreference(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['sampleSeeded', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // Collection: /admins/{adminId}
+    match /admins/{adminId} {
+      allow get: if isOwner(adminId) && isValidId(adminId);
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+  }
+}

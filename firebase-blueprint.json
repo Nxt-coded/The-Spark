@@ -1,0 +1,127 @@
+{
+  "entities": {
+    "Student": {
+      "title": "Student",
+      "description": "A registered student entry with system profile image, full name, school name, and assessment score.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Full name of the student."
+        },
+        "schoolName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Name of the student's school or institution."
+        },
+        "score": {
+          "type": "number",
+          "description": "Student numeric score between 0 and 100."
+        },
+        "avatarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^(avatar-[1-6]|custom-url|uploaded-image)$",
+          "description": "Identifier for the selected system profile portrait, custom URL, or uploaded image."
+        },
+        "profileImageUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80000,
+          "pattern": "^(/src/assets/images/student_avatar_[1-6]_[0-9]+\\.jpg|https://[^\\s]+|data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$",
+          "description": "URL path or compressed data URL for the student's profile image."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["directory", "private"],
+          "description": "Controls whether the student record appears in the shared directory."
+        },
+        "registeredBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the authenticated user who registered the student."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the student record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the student record was last updated."
+        }
+      },
+      "required": [
+        "name",
+        "schoolName",
+        "score",
+        "avatarId",
+        "profileImageUrl",
+        "visibility",
+        "registeredBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPreference": {
+      "title": "UserPreference",
+      "description": "Tracks one-time sample roster initialization per authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner user ID."
+        },
+        "sampleSeeded": {
+          "type": "boolean",
+          "description": "Whether the initial sample student roster was loaded."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": ["uid", "sampleSeeded", "updatedAt"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Administrative user marker document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin user ID."
+        }
+      },
+      "required": ["uid"]
+    }
+  },
+  "firestore": {
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Registered student entries displayed in the directory."
+    },
+    "/userPreferences/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreference" },
+      "description": "Private per-user preferences including one-time sample roster sentinel."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Read-only admin role markers."
+    }
+  }
+}

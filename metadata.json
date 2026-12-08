@@ -1,0 +1,6 @@
+{
+  "name": "ScholarLedger",
+  "description": "Student entry and assessment directory displaying system profile images, student names, schools, and scores with a dedicated registration screen.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
