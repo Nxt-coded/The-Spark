@@ -599,6 +599,49 @@ function StudentPlatform() {
     await loadStudents();
   };
 
+  const handleBulkScoreUpdate = async (
+    updates: Array<{ studentId: string; newScore: number }>,
+  ) => {
+    if (!isAdmin || updates.length === 0) return;
+
+    const scoreById = new Map<string, number>();
+    for (const item of updates) {
+      const clamped = Math.min(100, Math.max(0, Math.round(item.newScore * 10) / 10));
+      scoreById.set(item.studentId, clamped);
+    }
+
+    if (!user) {
+      const now = Timestamp.now();
+      const updatedList = guestStudents.map((s) => {
+        const nextScore = scoreById.get(s.id);
+        return nextScore !== undefined ? { ...s, score: nextScore, updatedAt: now } : s;
+      });
+      setGuestStudents(updatedList);
+      persistGuestStudents(updatedList);
+      return;
+    }
+
+    const entries = Array.from(scoreById.entries());
+    const CHUNK_SIZE = 400;
+    try {
+      for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
+        const chunk = entries.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const [studentId, nextScore] of chunk) {
+          batch.update(doc(db, 'students', studentId), {
+            score: nextScore,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'students');
+    }
+
+    await loadStudents();
+  };
+
   const activeStudents = user ? cloudStudents : guestStudents;
 
   const existingSchools = useMemo(() => {
@@ -785,6 +828,7 @@ function StudentPlatform() {
               setRegistrationMode('excel');
               setActiveView('register');
             }}
+            onBulkScoreUpdate={handleBulkScoreUpdate}
             onEditStudent={(student) => {
               setEditingStudent(student);
               setRegistrationMode('single');

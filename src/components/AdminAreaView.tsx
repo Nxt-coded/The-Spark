@@ -11,6 +11,8 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  Upload,
+  X,
   XCircle,
 } from 'lucide-react';
 import { exportStudentsToExcel } from '../lib/excelImport';
@@ -20,6 +22,7 @@ import {
   type StudentRecord,
   type StudentVisibility,
 } from '../types/student';
+import { BulkScoreUpdatePanel } from './BulkScoreUpdatePanel';
 import { StudentAvatar } from './StudentAvatar';
 
 interface AdminAreaViewProps {
@@ -32,6 +35,7 @@ interface AdminAreaViewProps {
   onSeedSample: () => Promise<void>;
   onRegisterClick: () => void;
   onImportExcelClick: () => void;
+  onBulkScoreUpdate: (updates: Array<{ studentId: string; newScore: number }>) => Promise<void>;
   onEditStudent: (student: StudentRecord) => void;
   onToggleVisibility: (student: StudentRecord, nextVisibility: StudentVisibility) => Promise<void>;
   onDeleteStudent: (student: StudentRecord) => Promise<void>;
@@ -47,6 +51,7 @@ export function AdminAreaView({
   onSeedSample,
   onRegisterClick,
   onImportExcelClick,
+  onBulkScoreUpdate,
   onEditStudent,
   onToggleVisibility,
   onDeleteStudent,
@@ -54,6 +59,8 @@ export function AdminAreaView({
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [showBulkScoreUpdate, setShowBulkScoreUpdate] = useState(false);
+  const [scoreUpdateNotice, setScoreUpdateNotice] = useState<string | null>(null);
   const [draftEliminating, setDraftEliminating] = useState<string>(
     eliminatingScore === null ? '' : String(eliminatingScore),
   );
@@ -170,6 +177,18 @@ export function AdminAreaView({
           </button>
           <button
             type="button"
+            onClick={() => setShowBulkScoreUpdate((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showBulkScoreUpdate
+                ? 'text-blue-800 bg-blue-50 border-blue-300'
+                : 'text-slate-700 hover:text-slate-900 bg-white border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <Upload className="w-3.5 h-3.5 text-blue-700" />
+            Bulk Update Scores
+          </button>
+          <button
+            type="button"
             onClick={onImportExcelClick}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -197,6 +216,40 @@ export function AdminAreaView({
           )}
         </div>
       </div>
+
+      {scoreUpdateNotice && (
+        <div
+          role="status"
+          className="bg-emerald-50 border border-emerald-200 rounded-xl px-5 py-3 flex items-center justify-between gap-4 text-sm text-emerald-900"
+        >
+          <div className="flex items-center gap-2.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{scoreUpdateNotice}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss notice"
+            onClick={() => setScoreUpdateNotice(null)}
+            className="p-1 text-emerald-700 hover:text-emerald-900 rounded cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {showBulkScoreUpdate && (
+        <BulkScoreUpdatePanel
+          students={students}
+          eliminatingScore={eliminatingScore}
+          onApplyUpdates={async (updates) => {
+            await onBulkScoreUpdate(updates);
+            setScoreUpdateNotice(
+              `Updated ${updates.length} student ${updates.length === 1 ? 'score' : 'scores'} from Excel.`,
+            );
+          }}
+          onClose={() => setShowBulkScoreUpdate(false)}
+        />
+      )}
 
       {/* Admin KPI Strip */}
       <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">

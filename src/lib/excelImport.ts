@@ -228,3 +228,212 @@ export function exportStudentsToExcel(
   XLSX.writeFile(workbook, 'scholarledger_students_export.xlsx');
 }
 
+export interface ParsedScoreUpdateRow {
+  rowNumber: number;
+  studentId?: string;
+  name: string;
+  schoolName: string;
+  previousScore: number | null;
+  newScore: number;
+  profileImageUrl?: string;
+  action: 'update' | 'unchanged' | 'not-found' | 'invalid';
+  reason?: string;
+}
+
+export async function parseScoreUpdateSpreadsheet(
+  file: File,
+  existingStudents: StudentRecord[],
+): Promise<ParsedScoreUpdateRow[]> {
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array' });
+  const firstSheetName = workbook.SheetNames[0];
+
+  if (!firstSheetName) {
+    throw new Error('The uploaded workbook does not contain any sheets.');
+  }
+
+  const worksheet = workbook.Sheets[firstSheetName];
+  const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, {
+    defval: '',
+  });
+
+  if (rawRows.length === 0) {
+    throw new Error('The uploaded spreadsheet is empty. Add at least one student score row.');
+  }
+
+  const byId = new Map<string, StudentRecord>();
+  const byNameAndSchool = new Map<string, StudentRecord>();
+  const byNameOnly = new Map<string, StudentRecord[]>();
+
+  for (const student of existingStudents) {
+    byId.set(student.id, student);
+    byNameAndSchool.set(makeMatchKey(student.name, student.schoolName), student);
+    const nameKey = student.name.trim().toLowerCase();
+    const list = byNameOnly.get(nameKey) ?? [];
+    list.push(student);
+    byNameOnly.set(nameKey, list);
+  }
+
+  const seenStudentIds = new Set<string>();
+  const parsedRows: ParsedScoreUpdateRow[] = [];
+
+  rawRows.forEach((raw, idx) => {
+    const rowNumber = idx + 2;
+    const rawId = getField(raw, ['student id', 'id', 'competitor id', 'record id']);
+    const name = getField(raw, ['name', 'student name', 'full name', 'student', 'competitor']).toUpperCase();
+    const schoolName = getField(raw, [
+      'school name',
+      'school',
+      'institution',
+      'academy',
+      'college',
+    ]).toUpperCase();
+
+    const explicitNewScore = getField(raw, ['new score', 'updated score']);
+    const fallbackScore = getField(raw, [
+      'score',
+      'current score',
+      'marks',
+      'grade',
+      'points',
+      'assessment score',
+      'result',
+    ]);
+    const rawScore = explicitNewScore !== '' ? explicitNewScore : fallbackScore;
+
+    let match: StudentRecord | undefined;
+    let matchError: string | undefined;
+
+    if (rawId && byId.has(rawId)) {
+      match = byId.get(rawId);
+    } else if (name && schoolName) {
+      match = byNameAndSchool.get(makeMatchKey(name, schoolName));
+      if (!match) {
+        matchError = 'No matching student with that name and school.';
+      }
+    } else if (name) {
+      const candidates = byNameOnly.get(name.trim().toLowerCase()) ?? [];
+      if (candidates.length === 1) {
+        match = candidates[0];
+      } else if (candidates.length > 1) {
+        matchError = 'Multiple students share this name; include School Name or Student ID.';
+      } else {
+        matchError = 'No matching student found in directory.';
+      }
+    } else {
+      matchError = 'Missing student name or Student ID.';
+    }
+
+    if (!match) {
+      parsedRows.push({
+        rowNumber,
+        studentId: rawId || undefined,
+        name: name || 'UNKNOWN STUDENT',
+        schoolName: schoolName || '—',
+        previousScore: null,
+        newScore: Number.NaN,
+        action: 'not-found',
+        reason: matchError,
+      });
+      return;
+    }
+
+    if (rawScore === '') {
+      parsedRows.push({
+        rowNumber,
+        studentId: match.id,
+        name: match.name,
+        schoolName: match.schoolName,
+        previousScore: match.score,
+        newScore: match.score,
+        profileImageUrl: match.profileImageUrl,
+        action: 'unchanged',
+        reason: 'Blank score skipped',
+      });
+      return;
+    }
+
+    const parsedScore = Number(rawScore);
+    const roundedScore = Number.isNaN(parsedScore)
+      ? Number.NaN
+      : Math.round(parsedScore * 10) / 10;
+
+    if (Number.isNaN(roundedScore) || roundedScore < 0 || roundedScore > 100) {
+      parsedRows.push({
+        rowNumber,
+        studentId: match.id,
+        name: match.name,
+        schoolName: match.schoolName,
+        previousScore: match.score,
+        newScore: Number.NaN,
+        profileImageUrl: match.profileImageUrl,
+        action: 'invalid',
+        reason: 'Score must be a number between 0 and 100.',
+      });
+      return;
+    }
+
+    if (seenStudentIds.has(match.id)) {
+      parsedRows.push({
+        rowNumber,
+        studentId: match.id,
+        name: match.name,
+        schoolName: match.schoolName,
+        previousScore: match.score,
+        newScore: roundedScore,
+        profileImageUrl: match.profileImageUrl,
+        action: 'invalid',
+        reason: 'Duplicate student row in spreadsheet.',
+      });
+      return;
+    }
+    seenStudentIds.add(match.id);
+
+    if (roundedScore === match.score) {
+      parsedRows.push({
+        rowNumber,
+        studentId: match.id,
+        name: match.name,
+        schoolName: match.schoolName,
+        previousScore: match.score,
+        newScore: roundedScore,
+        profileImageUrl: match.profileImageUrl,
+        action: 'unchanged',
+        reason: 'Score matches current record',
+      });
+      return;
+    }
+
+    parsedRows.push({
+      rowNumber,
+      studentId: match.id,
+      name: match.name,
+      schoolName: match.schoolName,
+      previousScore: match.score,
+      newScore: roundedScore,
+      profileImageUrl: match.profileImageUrl,
+      action: 'update',
+    });
+  });
+
+  return parsedRows;
+}
+
+export function downloadScoreUpdateSheet(students: StudentRecord[]): void {
+  const rows = [...students]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((s) => ({
+      'Student ID': s.id,
+      Name: s.name.toUpperCase(),
+      'School Name': s.schoolName.toUpperCase(),
+      Score: s.score,
+    }));
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  worksheet['!cols'] = [{ wch: 24 }, { wch: 26 }, { wch: 32 }, { wch: 12 }];
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Score Updates');
+  XLSX.writeFile(workbook, 'spark_bulk_score_update_sheet.xlsx');
+}
+
+
