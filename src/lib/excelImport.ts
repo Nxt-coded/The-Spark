@@ -1,7 +1,7 @@
 import * as XLSX from 'xlsx';
 import {
+  DEFAULT_STUDENT_AVATAR,
   getScoreTier,
-  SYSTEM_AVATARS,
   validateStudentInput,
   type StudentFormInput,
   type StudentRecord,
@@ -31,35 +31,18 @@ function getField(row: Record<string, unknown>, candidates: string[]): string {
   return '';
 }
 
-function resolveAvatar(rawAvatar: string, rowIndex: number): {
+function resolveAvatar(rawAvatar: string): {
   avatarId: string;
   profileImageUrl: string;
 } {
   const trimmed = rawAvatar.trim();
-  if (!trimmed) {
-    const fallback = SYSTEM_AVATARS[rowIndex % SYSTEM_AVATARS.length];
-    return { avatarId: fallback.id, profileImageUrl: fallback.url };
-  }
-
-  const lower = trimmed.toLowerCase();
-  const numMatch = lower.match(/^(?:avatar[\s_-]*|portrait[\s_-]*0?)?([1-6])$/);
-  if (numMatch) {
-    const idx = Number(numMatch[1]) - 1;
-    const chosen = SYSTEM_AVATARS[idx];
-    return { avatarId: chosen.id, profileImageUrl: chosen.url };
-  }
-
   if (trimmed.startsWith('https://')) {
     return { avatarId: 'custom-url', profileImageUrl: trimmed };
   }
-
-  const matchedByUrl = SYSTEM_AVATARS.find((a) => a.url === trimmed);
-  if (matchedByUrl) {
-    return { avatarId: matchedByUrl.id, profileImageUrl: matchedByUrl.url };
-  }
-
-  const fallback = SYSTEM_AVATARS[rowIndex % SYSTEM_AVATARS.length];
-  return { avatarId: fallback.id, profileImageUrl: fallback.url };
+  return {
+    avatarId: DEFAULT_STUDENT_AVATAR.id,
+    profileImageUrl: DEFAULT_STUDENT_AVATAR.url,
+  };
 }
 
 function makeMatchKey(name: string, schoolName: string): string {
@@ -125,7 +108,7 @@ export async function parseStudentSpreadsheet(
       ? Number.NaN
       : Math.round(parsedScore * 10) / 10;
 
-    const { avatarId, profileImageUrl } = resolveAvatar(rawAvatar, idx);
+    const { avatarId, profileImageUrl } = resolveAvatar(rawAvatar);
     const visibility = rawVisibility === 'private' ? 'private' : 'directory';
 
     const input: StudentFormInput = {
@@ -183,24 +166,21 @@ export function downloadStudentExcelTemplate(): void {
       Name: 'MAYA CHEN',
       'School Name': 'CEDAR VALLEY ACADEMY',
       Score: 98,
-      Avatar: 'avatar-1',
     },
     {
       Name: 'LIAM BROOKS',
       'School Name': 'OAKRIDGE PREP SCHOOL',
       Score: 89,
-      Avatar: 'avatar-2',
     },
     {
       Name: 'PRIYA NAIR',
       'School Name': 'LAKEVIEW TECHNICAL HIGH',
       Score: 92,
-      Avatar: 'avatar-3',
     },
   ];
 
   const worksheet = XLSX.utils.json_to_sheet(sampleRows);
-  worksheet['!cols'] = [{ wch: 24 }, { wch: 30 }, { wch: 10 }, { wch: 16 }];
+  worksheet['!cols'] = [{ wch: 24 }, { wch: 30 }, { wch: 10 }];
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Students');
   XLSX.writeFile(workbook, 'student_directory_template.xlsx');
@@ -213,6 +193,7 @@ export function exportStudentsToExcel(
   const rows = students.map((s) => {
     const standing = getScoreTier(s.score, eliminatingScore).label;
     return {
+      'Seat Number': s.seatNumber ?? '',
       Name: s.name.toUpperCase(),
       'School Name': s.schoolName.toUpperCase(),
       Score: s.score,
@@ -222,7 +203,7 @@ export function exportStudentsToExcel(
   });
 
   const worksheet = XLSX.utils.json_to_sheet(rows);
-  worksheet['!cols'] = [{ wch: 24 }, { wch: 32 }, { wch: 10 }, { wch: 14 }, { wch: 12 }];
+  worksheet['!cols'] = [{ wch: 14 }, { wch: 24 }, { wch: 32 }, { wch: 10 }, { wch: 14 }, { wch: 12 }];
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Student Directory');
   XLSX.writeFile(workbook, 'scholarledger_students_export.xlsx');

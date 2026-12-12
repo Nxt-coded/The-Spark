@@ -1,11 +1,18 @@
 import { useMemo } from 'react';
-import { getScoreTier, type StudentRecord } from '../types/student';
+import { Hash } from 'lucide-react';
+import {
+  formatSeatNumber,
+  getScoreTier,
+  hasValidSeatNumber,
+  type StudentRecord,
+} from '../types/student';
 import { StudentAvatar } from './StudentAvatar';
 
 interface ScoreSummaryViewProps {
   students: StudentRecord[];
   eliminatingScore: number | null;
   isAdmin: boolean;
+  onViewStudent: (student: StudentRecord) => void;
   onRegisterClick: () => void;
 }
 
@@ -13,6 +20,7 @@ export function ScoreSummaryView({
   students,
   eliminatingScore,
   isAdmin,
+  onViewStudent,
   onRegisterClick,
 }: ScoreSummaryViewProps) {
   const distribution = useMemo(() => {
@@ -141,20 +149,31 @@ export function ScoreSummaryView({
           <div className="divide-y divide-slate-200">
             {topStudents.map((student, index) => {
               const tier = getScoreTier(student.score, eliminatingScore);
+              const seatNumber = hasValidSeatNumber(student.seatNumber) ? student.seatNumber : null;
               return (
-                <div
+                <button
                   key={student.id}
-                  className={`px-6 py-3.5 flex items-center justify-between gap-4 transition-colors ${tier.rowBgClass}`}
+                  type="button"
+                  onClick={() => onViewStudent(student)}
+                  className={`w-full text-left px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3 sm:gap-4 transition-colors cursor-pointer ${tier.rowBgClass}`}
                 >
-                  <div className="flex items-center gap-4 min-w-0">
-                    <span className="w-6 text-xs font-mono tabular-nums text-slate-400 shrink-0">
+                  <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                    <span className="w-5 sm:w-6 text-xs font-mono tabular-nums text-slate-400 shrink-0">
                       {String(index + 1).padStart(2, '0')}
                     </span>
                     <StudentAvatar src={student.profileImageUrl} name={student.name} size="sm" />
                     <div className="min-w-0">
-                      <p className="text-sm font-medium uppercase text-slate-900 truncate">
-                        {student.name.toUpperCase()}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                        <p className="text-sm font-medium uppercase text-slate-900 truncate max-w-full">
+                          {student.name.toUpperCase()}
+                        </p>
+                        {seatNumber !== null && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-[11px] font-mono font-semibold text-blue-800 shrink-0">
+                            <Hash className="w-2.5 h-2.5" />
+                            Seat {formatSeatNumber(seatNumber, students.length)}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs uppercase text-slate-500 truncate">
                         {student.schoolName.toUpperCase()}
                       </p>
@@ -166,7 +185,7 @@ export function ScoreSummaryView({
                     </span>
                     <span className={`text-xs font-semibold ${tier.textClass}`}>{tier.label}</span>
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>

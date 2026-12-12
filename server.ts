@@ -15,9 +15,9 @@ const SESSION_SECRET =
     ? process.env.ADMIN_SESSION_SECRET
     : crypto.randomBytes(32).toString('hex');
 
-const DEFAULT_ADMIN_EMAIL = 'futurelab@gmail.com';
-const DEFAULT_PASSWORD_SALT = '506ed8b1cafe8d007ebf4d016755c83b';
-const DEFAULT_PASSWORD_HASH =
+const ADMIN_EMAIL = 'futurelab@gmail.com';
+const ADMIN_PASSWORD_SALT = '506ed8b1cafe8d007ebf4d016755c83b';
+const ADMIN_PASSWORD_HASH =
   '678d40868048d037abbd62e4021b2a1a5867b09da3be929aeb6acdb2eb4271aca3aee63266d6d29167b40164bb4bbe64a4797314b5d0df0d49793fda31760553';
 
 interface LoginAttemptBucket {
@@ -49,31 +49,21 @@ function sha256Buffer(value: string): Buffer {
 
 function verifyAdminCredentials(rawEmail: string, rawPassword: string): string | null {
   const normalizedInputEmail = rawEmail.trim().toLowerCase();
-  const configuredEmail = (process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
 
   const emailMatches = crypto.timingSafeEqual(
     sha256Buffer(normalizedInputEmail),
-    sha256Buffer(configuredEmail),
+    sha256Buffer(ADMIN_EMAIL),
   );
   if (!emailMatches) {
     return null;
   }
 
-  const configuredPassword = process.env.ADMIN_PASSWORD;
-  if (configuredPassword && configuredPassword.length > 0) {
-    const passMatches = crypto.timingSafeEqual(
-      sha256Buffer(rawPassword),
-      sha256Buffer(configuredPassword),
-    );
-    return passMatches ? configuredEmail : null;
-  }
-
-  const derived = crypto.scryptSync(rawPassword, DEFAULT_PASSWORD_SALT, 64);
-  const expected = Buffer.from(DEFAULT_PASSWORD_HASH, 'hex');
+  const derived = crypto.scryptSync(rawPassword, ADMIN_PASSWORD_SALT, 64);
+  const expected = Buffer.from(ADMIN_PASSWORD_HASH, 'hex');
   if (derived.length !== expected.length) {
     return null;
   }
-  return crypto.timingSafeEqual(derived, expected) ? configuredEmail : null;
+  return crypto.timingSafeEqual(derived, expected) ? ADMIN_EMAIL : null;
 }
 
 interface AdminTokenPayload {
@@ -198,7 +188,10 @@ async function startServer(): Promise<void> {
     res.status(200).json({ ok: true });
   });
 
-  const isDev = process.env.NODE_ENV === 'development';
+  const isDev = process.env.NODE_ENV === 'development' || process.argv.includes('--dev');
+  if (isDev && !process.env.NODE_ENV) {
+    process.env.NODE_ENV = 'development';
+  }
   if (isDev) {
     const { createServer } = await import('vite');
     const vite = await createServer({

@@ -1,18 +1,24 @@
-import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
-import { ArrowLeft, Check, Link2, RotateCcw, Upload, UserPlus } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from 'react';
+import { ArrowLeft, Hash, Link2, RotateCcw, Upload, UserPlus } from 'lucide-react';
 import type { ParsedImportRow } from '../lib/excelImport';
 import { processUploadedProfileImage } from '../lib/imageUpload';
 import {
+  DEFAULT_STUDENT_AVATAR,
+  formatSeatNumber,
   getScoreTier,
+  hasValidSeatNumber,
+  isDefaultLogoAvatar,
   STUDENT_VALIDATION,
-  SYSTEM_AVATARS,
   validateStudentInput,
+  type ExamSheetUploadInput,
   type StudentFormInput,
   type StudentRecord,
   type StudentValidationErrors,
   type StudentVisibility,
 } from '../types/student';
 import { ExcelStudentImport } from './ExcelStudentImport';
+import { ExamSheetsUploader } from './ExamSheetsUploader';
+import { SeatingNumberSpinner } from './SeatingNumberSpinner';
 import { StudentAvatar } from './StudentAvatar';
 
 export type RegistrationMode = 'single' | 'excel';
@@ -27,6 +33,9 @@ interface StudentRegistrationProps {
   mode: RegistrationMode;
   onModeChange: (mode: RegistrationMode) => void;
   onSubmit: (data: StudentFormInput, editingId?: string) => Promise<void>;
+  onAssignSeatNumber: (studentId: string, seatNumber: number | null) => Promise<void>;
+  onUploadExamSheets: (studentId: string, sheets: ExamSheetUploadInput[]) => Promise<void>;
+  onDeleteExamSheet: (studentId: string, sheetId: string) => Promise<void>;
   onBulkImport: (rows: ParsedImportRow[]) => Promise<void>;
   onCancel: () => void;
 }
@@ -35,8 +44,8 @@ const DEFAULT_FORM: StudentFormInput = {
   name: '',
   schoolName: '',
   score: 85,
-  avatarId: SYSTEM_AVATARS[0].id,
-  profileImageUrl: SYSTEM_AVATARS[0].url,
+  avatarId: DEFAULT_STUDENT_AVATAR.id,
+  profileImageUrl: DEFAULT_STUDENT_AVATAR.url,
   visibility: 'directory',
 };
 
@@ -50,6 +59,9 @@ export function StudentRegistration({
   mode,
   onModeChange,
   onSubmit,
+  onAssignSeatNumber,
+  onUploadExamSheets,
+  onDeleteExamSheet,
   onBulkImport,
   onCancel,
 }: StudentRegistrationProps) {
@@ -59,21 +71,25 @@ export function StudentRegistration({
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [isProcessingImage, setIsProcessingImage] = useState(false);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
-  const [showPresetOptions, setShowPresetOptions] = useState(false);
   const [errors, setErrors] = useState<StudentValidationErrors>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const editingStudentId = editingStudent?.id ?? null;
+
   useEffect(() => {
     if (editingStudent) {
       const isCustom = editingStudent.avatarId === 'custom-url';
+      const useLogoFallback = isDefaultLogoAvatar(editingStudent.profileImageUrl);
       setForm({
         name: editingStudent.name.toUpperCase(),
         schoolName: editingStudent.schoolName.toUpperCase(),
         score: editingStudent.score,
-        avatarId: editingStudent.avatarId,
-        profileImageUrl: editingStudent.profileImageUrl,
+        avatarId: useLogoFallback ? DEFAULT_STUDENT_AVATAR.id : editingStudent.avatarId,
+        profileImageUrl: useLogoFallback
+          ? DEFAULT_STUDENT_AVATAR.url
+          : editingStudent.profileImageUrl,
         visibility: editingStudent.visibility,
       });
       setUseCustomUrl(isCustom);
@@ -81,19 +97,19 @@ export function StudentRegistration({
       setUploadedFileName(
         editingStudent.avatarId === 'uploaded-image' ? 'Uploaded photo' : null,
       );
-      setShowPresetOptions(false);
     } else {
       setForm(DEFAULT_FORM);
       setUseCustomUrl(false);
       setCustomUrlDraft('');
       setUploadedFileName(null);
-      setShowPresetOptions(true);
     }
     setIsProcessingImage(false);
     setIsDraggingImage(false);
     setErrors({});
     setSubmitError(null);
-  }, [editingStudent]);
+    // Only reset form fields when switching which student is being edited (not when seatNumber updates)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingStudentId]);
 
   const handleImageFile = async (file: File | undefined) => {
     if (!file) return;
@@ -150,13 +166,13 @@ export function StudentRegistration({
     setErrors((prev) => ({ ...prev, profileImageUrl: undefined }));
   };
 
-  const handleSelectSystemAvatar = (id: string, url: string) => {
+  const handleUseDefaultLogo = () => {
     setUseCustomUrl(false);
     setUploadedFileName(null);
     setForm((prev) => ({
       ...prev,
-      avatarId: id,
-      profileImageUrl: url,
+      avatarId: DEFAULT_STUDENT_AVATAR.id,
+      profileImageUrl: DEFAULT_STUDENT_AVATAR.url,
     }));
     setErrors((prev) => ({ ...prev, profileImageUrl: undefined }));
   };
@@ -231,6 +247,17 @@ export function StudentRegistration({
   const previewName = form.name.trim().toUpperCase() || 'STUDENT NAME';
   const previewSchool = form.schoolName.trim().toUpperCase() || 'SCHOOL NAME';
 
+  const takenSeatNumbers = useMemo(() => {
+    return existingStudents
+      .filter((s) => s.id !== editingStudent?.id && hasValidSeatNumber(s.seatNumber))
+      .map((s) => s.seatNumber as number);
+  }, [existingStudents, editingStudent?.id]);
+
+  const totalParticipants = Math.max(1, existingStudents.length);
+  const assignedSeat = hasValidSeatNumber(editingStudent?.seatNumber)
+    ? editingStudent.seatNumber
+    : null;
+
   return (
     <section aria-labelledby="registration-heading" className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 pb-5">
@@ -241,7 +268,7 @@ export function StudentRegistration({
             className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900 transition-colors mb-2 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
-            Back to Directory
+            {editingStudent ? 'Back to Admin Area' : 'Back to Directory'}
           </button>
           <h1
             id="registration-heading"
@@ -255,7 +282,7 @@ export function StudentRegistration({
           </h1>
           <p className="text-sm text-slate-600 mt-1">
             {editingStudent
-              ? 'Upload a new profile image from your device or update the competitor school and score.'
+              ? 'Spin for a unique seating number, upload examination sheets, or update competitor profile and score details.'
               : mode === 'excel'
                 ? 'Upload an Excel or CSV roster for The Spark Scholarship Challenge to add or update competitors.'
                 : 'The stage is set, the problem is waiting, and the future needs your solution.'}
@@ -310,12 +337,32 @@ export function StudentRegistration({
             </div>
           )}
 
+          {editingStudent && (
+            <SeatingNumberSpinner
+              studentName={previewName}
+              assignedSeatNumber={assignedSeat}
+              totalParticipants={totalParticipants}
+              takenNumbers={takenSeatNumbers}
+              isAdmin={isAdmin}
+              onAssignSeatNumber={(seatNumber) => onAssignSeatNumber(editingStudent.id, seatNumber)}
+            />
+          )}
+
+          {editingStudent && (
+            <ExamSheetsUploader
+              studentId={editingStudent.id}
+              studentName={previewName}
+              onUploadExamSheets={onUploadExamSheets}
+              onDeleteExamSheet={onDeleteExamSheet}
+            />
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Registration Form */}
         <form
           onSubmit={handleSubmit}
           noValidate
-          className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-6"
+          className="lg:col-span-7 bg-white border border-slate-200 rounded-xl p-4 sm:p-6 md:p-8 space-y-6"
         >
           {/* Student Full Name */}
           <div>
@@ -420,28 +467,26 @@ export function StudentRegistration({
               <span className="text-sm font-medium text-slate-900">
                 {editingStudent ? 'Profile Image' : 'Student Profile Image'}
               </span>
-              <div className="flex items-center gap-3">
-                {editingStudent && (
+              <div className="flex flex-wrap items-center gap-3">
+                {form.avatarId !== DEFAULT_STUDENT_AVATAR.id && (
                   <button
                     type="button"
-                    onClick={() => setShowPresetOptions((prev) => !prev)}
+                    onClick={handleUseDefaultLogo}
                     className="text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
                   >
-                    {showPresetOptions ? 'Hide preset portraits' : 'Or pick preset / URL'}
+                    Use Spark logo
                   </button>
                 )}
-                {(!editingStudent || showPresetOptions) && (
-                  <button
-                    type="button"
-                    onClick={handleEnableCustomUrl}
-                    className={`inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                      useCustomUrl ? 'text-blue-700' : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <Link2 className="w-3.5 h-3.5" />
-                    Use custom HTTPS URL
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={handleEnableCustomUrl}
+                  className={`inline-flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    useCustomUrl ? 'text-blue-700' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  Use custom HTTPS URL
+                </button>
               </div>
             </div>
 
@@ -511,58 +556,20 @@ export function StudentRegistration({
               </div>
             </div>
 
-            {(!editingStudent || showPresetOptions) && (
-              <div className="mt-3 space-y-3">
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-3">
-                  {SYSTEM_AVATARS.map((avatar) => {
-                    const isSelected = !useCustomUrl && form.avatarId === avatar.id;
-                    return (
-                      <button
-                        key={avatar.id}
-                        type="button"
-                        onClick={() => handleSelectSystemAvatar(avatar.id, avatar.url)}
-                        aria-pressed={isSelected}
-                        className={`relative p-1 rounded-xl border transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 ${
-                          isSelected
-                            ? 'border-blue-700 ring-2 ring-blue-700/20 bg-blue-50/40'
-                            : 'border-slate-200 hover:border-slate-300 bg-white'
-                        }`}
-                      >
-                        <img
-                          src={avatar.url}
-                          alt={avatar.label}
-                          referrerPolicy="no-referrer"
-                          className="w-full aspect-square rounded-lg object-cover"
-                        />
-                        {isSelected && (
-                          <span
-                            aria-hidden="true"
-                            className="absolute top-2 right-2 w-5 h-5 rounded-full bg-blue-700 text-white flex items-center justify-center"
-                          >
-                            <Check className="w-3 h-3" />
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {useCustomUrl && (
-                  <div>
-                    <label htmlFor="custom-avatar-url" className="sr-only">
-                      Custom profile image URL
-                    </label>
-                    <input
-                      id="custom-avatar-url"
-                      type="url"
-                      maxLength={500}
-                      value={customUrlDraft}
-                      onChange={(e) => handleCustomUrlChange(e.target.value)}
-                      placeholder="https://example.com/student-portrait.jpg"
-                      className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
-                    />
-                  </div>
-                )}
+            {useCustomUrl && (
+              <div className="mt-3">
+                <label htmlFor="custom-avatar-url" className="sr-only">
+                  Custom profile image URL
+                </label>
+                <input
+                  id="custom-avatar-url"
+                  type="url"
+                  maxLength={500}
+                  value={customUrlDraft}
+                  onChange={(e) => handleCustomUrlChange(e.target.value)}
+                  placeholder="https://example.com/student-portrait.jpg"
+                  className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
+                />
               </div>
             )}
 
@@ -600,19 +607,19 @@ export function StudentRegistration({
           )}
 
           {/* Submit Row */}
-          <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-3">
+          <div className="pt-4 border-t border-slate-200 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3">
             <button
               type="button"
               onClick={onCancel}
               disabled={isSubmitting}
-              className="px-4 py-2.5 text-sm font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="w-full sm:w-auto px-4 py-2.5 text-sm font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={isSubmitting || isProcessingImage}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
             >
               <UserPlus className="w-4 h-4" />
               {isSubmitting
@@ -634,7 +641,15 @@ export function StudentRegistration({
               />
             )}
             <div className="relative z-20">
-              <h2 className="text-xs font-medium text-slate-500 mb-4">Directory Preview</h2>
+              <div className="flex items-center justify-between gap-2 mb-4">
+                <h2 className="text-xs font-medium text-slate-500">Directory Preview</h2>
+                {assignedSeat !== null && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-50 border border-blue-200 text-xs font-mono font-semibold text-blue-800">
+                    <Hash className="w-3 h-3" />
+                    Seat {formatSeatNumber(assignedSeat, totalParticipants)}
+                  </span>
+                )}
+              </div>
               <div className="flex items-start gap-4">
                 <StudentAvatar src={form.profileImageUrl} name={previewName} size="lg" />
                 <div className="min-w-0 flex-1">

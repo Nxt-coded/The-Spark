@@ -1,11 +1,14 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   FileSpreadsheet,
+  FileText,
+  Hash,
   LayoutGrid,
   List,
   MinusCircle,
-  Pencil,
   Plus,
   Search,
   Trash2,
@@ -13,7 +16,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  formatSeatNumber,
   getScoreTier,
+  hasValidSeatNumber,
   type StandingStatus,
   type StudentRecord,
 } from '../types/student';
@@ -22,12 +27,31 @@ import { StudentAvatar } from './StudentAvatar';
 export type DirectorySort =
   | 'score-desc'
   | 'score-asc'
+  | 'seat-asc'
   | 'standing-pass'
   | 'standing-eliminated'
   | 'name-asc'
   | 'recent';
 export type StandingFilter = 'all' | StandingStatus;
 export type DirectoryScope = 'directory' | 'mine';
+
+const PAGE_SIZE = 12;
+
+function buildPageNumbers(current: number, total: number): Array<number | 'ellipsis'> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i + 1);
+  }
+  const pages: Array<number | 'ellipsis'> = [1];
+  if (current > 3) pages.push('ellipsis');
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  for (let p = start; p <= end; p++) {
+    pages.push(p);
+  }
+  if (current < total - 2) pages.push('ellipsis');
+  pages.push(total);
+  return pages;
+}
 
 interface StudentDirectoryProps {
   students: StudentRecord[];
@@ -40,11 +64,9 @@ interface StudentDirectoryProps {
   onScopeChange: (scope: DirectoryScope) => void;
   selectedSchool: string;
   onSelectSchool: (school: string) => void;
-  canSeedSample: boolean;
-  isSeedingSample: boolean;
-  onSeedSample: () => Promise<void>;
   onRegisterClick: () => void;
   onImportExcelClick: () => void;
+  onViewStudent: (student: StudentRecord) => void;
   onEditStudent: (student: StudentRecord) => void;
   onDeleteStudent: (student: StudentRecord) => Promise<void>;
   onRetry: () => void;
@@ -55,19 +77,17 @@ export function StudentDirectory({
   students,
   loading,
   error,
-  currentUserId,
+  currentUserId: _currentUserId,
   isAuthenticated,
   isAdmin,
   scope,
   onScopeChange,
   selectedSchool,
   onSelectSchool,
-  canSeedSample,
-  isSeedingSample,
-  onSeedSample,
   onRegisterClick,
   onImportExcelClick,
-  onEditStudent,
+  onViewStudent,
+  onEditStudent: _onEditStudent,
   onDeleteStudent,
   onRetry,
   eliminatingScore,
@@ -76,13 +96,20 @@ export function StudentDirectory({
   const [sortBy, setSortBy] = useState<DirectorySort>('score-desc');
   const [standingFilter, setStandingFilter] = useState<StandingFilter>('all');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [currentPage, setCurrentPage] = useState(1);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, selectedSchool, standingFilter, sortBy, scope]);
 
   const schools = useMemo(() => {
     const unique = new Set(students.map((s) => s.schoolName).filter(Boolean));
     return Array.from(unique).sort((a, b) => a.localeCompare(b));
   }, [students]);
+
+  const formatSeat = (seat: number) => formatSeatNumber(seat, students.length);
 
   const filteredStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -95,13 +122,27 @@ export function StudentDirectory({
         if (label !== standingFilter) return false;
       }
       if (!q) return true;
+      const seatMatch =
+        hasValidSeatNumber(student.seatNumber) &&
+        (String(student.seatNumber).includes(q.replace(/^#/, '')) ||
+          `seat #${formatSeat(student.seatNumber)}`.includes(q) ||
+          `#${formatSeat(student.seatNumber)}`.includes(q));
       return (
         student.name.toLowerCase().includes(q) ||
-        student.schoolName.toLowerCase().includes(q)
+        student.schoolName.toLowerCase().includes(q) ||
+        seatMatch
       );
     });
 
     return [...list].sort((a, b) => {
+      if (sortBy === 'seat-asc') {
+        const aSeat = hasValidSeatNumber(a.seatNumber) ? a.seatNumber : null;
+        const bSeat = hasValidSeatNumber(b.seatNumber) ? b.seatNumber : null;
+        if (aSeat === null && bSeat === null) return a.name.localeCompare(b.name);
+        if (aSeat === null) return 1;
+        if (bSeat === null) return -1;
+        return aSeat - bSeat || a.name.localeCompare(b.name);
+      }
       if (sortBy === 'standing-pass') {
         const order: Record<StandingStatus, number> = { Pass: 0, Neutral: 1, Eliminated: 2 };
         const aRank = order[getScoreTier(a.score, eliminatingScore).label];
@@ -122,6 +163,23 @@ export function StudentDirectory({
       return bTime - aTime;
     });
   }, [students, searchQuery, selectedSchool, standingFilter, sortBy, eliminatingScore]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredStudents.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageStartIndex = (safePage - 1) * PAGE_SIZE;
+  const pageEndIndex = Math.min(pageStartIndex + PAGE_SIZE, filteredStudents.length);
+
+  const paginatedStudents = useMemo(() => {
+    return filteredStudents.slice(pageStartIndex, pageStartIndex + PAGE_SIZE);
+  }, [filteredStudents, pageStartIndex]);
+
+  const handlePageChange = (nextPage: number) => {
+    const clamped = Math.min(totalPages, Math.max(1, nextPage));
+    setCurrentPage(clamped);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   const stats = useMemo(() => {
     if (filteredStudents.length === 0) {
@@ -145,8 +203,15 @@ export function StudentDirectory({
     const q = searchQuery.trim().toLowerCase();
     for (const s of students) {
       if (selectedSchool !== 'all' && s.schoolName !== selectedSchool) continue;
-      if (q && !s.name.toLowerCase().includes(q) && !s.schoolName.toLowerCase().includes(q)) {
-        continue;
+      if (q) {
+        const seatMatch =
+          hasValidSeatNumber(s.seatNumber) &&
+          (String(s.seatNumber).includes(q.replace(/^#/, '')) ||
+            `seat #${formatSeat(s.seatNumber)}`.includes(q) ||
+            `#${formatSeat(s.seatNumber)}`.includes(q));
+        if (!s.name.toLowerCase().includes(q) && !s.schoolName.toLowerCase().includes(q) && !seatMatch) {
+          continue;
+        }
       }
       const label = getScoreTier(s.score, eliminatingScore).label;
       if (label === 'Pass') pass += 1;
@@ -184,7 +249,7 @@ export function StudentDirectory({
             12th &amp; 19th of Dec. 2026 | 10:00AM Prompt · Cardoso Catholic School - St. Mary&apos;s,
             Orige
           </p>
-          
+
           <p className="text-xs italic text-slate-500 mt-1">
             &ldquo;Today&apos;s competitor is tomorrow&apos;s innovator. Take your seat at the
             table.&rdquo;
@@ -197,22 +262,20 @@ export function StudentDirectory({
               <button
                 type="button"
                 onClick={() => onScopeChange('directory')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  scope === 'directory'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${scope === 'directory'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+                  }`}
               >
                 All Directory
               </button>
               <button
                 type="button"
                 onClick={() => onScopeChange('mine')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  scope === 'mine'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${scope === 'mine'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+                  }`}
               >
                 My Entries
               </button>
@@ -222,26 +285,26 @@ export function StudentDirectory({
       </div>
 
       {/* 4-Column KPI Strip */}
-      <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
-        <div className="p-5">
+      <div className="bg-slate-200 border border-slate-200 rounded-xl overflow-hidden grid grid-cols-2 lg:grid-cols-4 gap-px">
+        <div className="bg-white p-4 sm:p-5">
           <span className="text-xs font-medium text-slate-500 block">Registered Competitors</span>
           <span className="text-2xl font-mono font-semibold tabular-nums text-slate-900 mt-1 block">
             {stats.total}
           </span>
         </div>
-        <div className="p-5">
+        <div className="bg-white p-4 sm:p-5">
           <span className="text-xs font-medium text-slate-500 block">Mean Score</span>
           <span className="text-2xl font-mono font-semibold tabular-nums text-slate-900 mt-1 block">
             {stats.mean}
           </span>
         </div>
-        <div className="p-5">
+        <div className="bg-white p-4 sm:p-5">
           <span className="text-xs font-medium text-slate-500 block">Top Score</span>
           <span className="text-2xl font-mono font-semibold tabular-nums text-slate-900 mt-1 block">
             {stats.top}
           </span>
         </div>
-        <div className="p-5">
+        <div className="bg-white p-4 sm:p-5">
           <span className="text-xs font-medium text-slate-500 block">Participating Schools</span>
           <span className="text-2xl font-mono font-semibold tabular-nums text-slate-900 mt-1 block">
             {stats.schoolsCount}
@@ -250,14 +313,14 @@ export function StudentDirectory({
       </div>
 
       {/* Standing Summary Strip */}
-      <div className="bg-white border border-slate-200 rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white border border-slate-200 rounded-xl px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <span className="text-xs text-slate-600">
           {eliminatingScore === null
             ? 'All students currently stand at Neutral (no eliminating score set).'
             : `Eliminating Score: ${eliminatingScore} · Below ${eliminatingScore} is Eliminated · ${eliminatingScore} and above is Pass · Score 0 is Neutral`}
         </span>
 
-        <div className="flex items-center gap-4 text-xs font-medium tabular-nums shrink-0">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs font-medium tabular-nums shrink-0">
           <span className="inline-flex items-center gap-1.5 text-emerald-700">
             <CheckCircle2 className="w-3.5 h-3.5" />
             {standingCounts.pass} Pass
@@ -274,16 +337,16 @@ export function StudentDirectory({
       </div>
 
       {/* Filter & View Toolbar */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
-          <div className="relative flex-1 max-w-sm">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:items-center gap-2.5 sm:gap-3 flex-1">
+          <div className="relative sm:col-span-2 lg:flex-1 lg:max-w-sm">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
               aria-label="Search competitors or schools"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search competitor or school..."
+              placeholder="Search competitor, school, or seat #..."
               className="w-full pl-9 pr-3.5 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700"
             />
           </div>
@@ -292,7 +355,7 @@ export function StudentDirectory({
             aria-label="Filter by school"
             value={selectedSchool}
             onChange={(e) => onSelectSchool(e.target.value)}
-            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 cursor-pointer"
+            className="w-full lg:w-auto px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 cursor-pointer"
           >
             <option value="all">All Schools</option>
             {schools.map((school) => (
@@ -306,7 +369,7 @@ export function StudentDirectory({
             aria-label="Filter by standing"
             value={standingFilter}
             onChange={(e) => setStandingFilter(e.target.value as StandingFilter)}
-            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 cursor-pointer"
+            className="w-full lg:w-auto px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 cursor-pointer"
           >
             <option value="all">All Standings</option>
             <option value="Pass">Pass</option>
@@ -318,10 +381,11 @@ export function StudentDirectory({
             aria-label="Sort students"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as DirectorySort)}
-            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 cursor-pointer"
+            className="w-full lg:w-auto sm:col-span-2 lg:col-span-1 px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 cursor-pointer"
           >
             <option value="score-desc">Highest Score</option>
             <option value="score-asc">Lowest Score</option>
+            <option value="seat-asc">Seat Number</option>
             <option value="standing-pass">Pass First</option>
             <option value="standing-eliminated">Eliminated First</option>
             <option value="name-asc">Name (A–Z)</option>
@@ -329,7 +393,7 @@ export function StudentDirectory({
           </select>
         </div>
 
-        <div className="flex items-center justify-between sm:justify-end gap-3">
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 sm:gap-3">
           {isAdmin && (
             <button
               type="button"
@@ -341,27 +405,15 @@ export function StudentDirectory({
             </button>
           )}
 
-          {isAuthenticated && isAdmin && canSeedSample && students.length > 0 && (
-            <button
-              type="button"
-              onClick={onSeedSample}
-              disabled={isSeedingSample}
-              className="px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              {isSeedingSample ? 'Loading...' : 'Load Sample Roster'}
-            </button>
-          )}
-
           <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg">
             <button
               type="button"
               aria-label="Grid view"
               onClick={() => setViewMode('grid')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                viewMode === 'grid'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${viewMode === 'grid'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+                }`}
             >
               <LayoutGrid className="w-3.5 h-3.5" />
               Grid
@@ -370,11 +422,10 @@ export function StudentDirectory({
               type="button"
               aria-label="Table view"
               onClick={() => setViewMode('table')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                viewMode === 'table'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${viewMode === 'table'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+                }`}
             >
               <List className="w-3.5 h-3.5" />
               Table
@@ -434,33 +485,21 @@ export function StudentDirectory({
           <p className="text-sm text-slate-600 mt-1.5 mb-6">
             {students.length === 0
               ? isAdmin
-                ? 'Register your first STEM competitor or load the sample roster for The Spark Scholarship Challenge.'
-                : 'Competitors entered for The Spark Scholarship Challenge will appear here once registered.'
+                ? 'Register your first STEM competitor or import an Excel roster for The Spark Scholarship Challenge.'
+                : 'Competitors uploaded to The Spark Scholarship Challenge database will appear here.'
               : 'Try adjusting your search query or clearing the selected filters.'}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3">
             {students.length === 0 ? (
               isAdmin ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={onRegisterClick}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    Register First Competitor
-                  </button>
-                  {isAuthenticated && canSeedSample && (
-                    <button
-                      type="button"
-                      onClick={onSeedSample}
-                      disabled={isSeedingSample}
-                      className="px-4 py-2.5 text-sm font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                    >
-                      {isSeedingSample ? 'Loading Roster...' : 'Load Sample Roster'}
-                    </button>
-                  )}
-                </>
+                <button
+                  type="button"
+                  onClick={onRegisterClick}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  Register First Competitor
+                </button>
               ) : null
             ) : (
               <button
@@ -480,19 +519,29 @@ export function StudentDirectory({
       )}
 
       {/* Grid View: Profile Cards Holding Image, Name, School, and Score */}
-      {!loading && filteredStudents.length > 0 && viewMode === 'grid' && (
+      {!loading && paginatedStudents.length > 0 && viewMode === 'grid' && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filteredStudents.map((student) => {
+          {paginatedStudents.map((student) => {
             const tier = getScoreTier(student.score, eliminatingScore);
-            const canEdit =
-              isAdmin || student.visibility === 'directory' || student.registeredBy === currentUserId;
+            const seatNumber = hasValidSeatNumber(student.seatNumber) ? student.seatNumber : null;
+            const sheetCount = student.examSheetCount ?? 0;
             const canDelete = isAdmin;
             const isConfirming = confirmDeleteId === student.id;
 
             return (
               <article
                 key={student.id}
-                className={`relative bg-white border ${tier.cardBorderClass} rounded-xl overflow-hidden flex flex-col justify-between transition-colors`}
+                role="button"
+                tabIndex={0}
+                onClick={() => onViewStudent(student)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onViewStudent(student);
+                  }
+                }}
+                aria-label={`View profile and examination sheets for ${student.name}`}
+                className={`group relative bg-white border ${tier.cardBorderClass} rounded-xl overflow-hidden flex flex-col justify-between transition-all hover:shadow-md cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700`}
               >
                 {tier.overlayClass && (
                   <div
@@ -502,7 +551,15 @@ export function StudentDirectory({
                 )}
 
                 <div>
-                  <StudentAvatar src={student.profileImageUrl} name={student.name} size="card" />
+                  <div className="relative">
+                    <StudentAvatar src={student.profileImageUrl} name={student.name} size="card" />
+                    {seatNumber !== null && (
+                      <span className="absolute top-3 right-3 z-20 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-900/80 backdrop-blur-xs text-white text-xs font-mono font-semibold shadow-sm border border-white/15">
+                        <Hash className="w-3 h-3 text-blue-300" />
+                        Seat {formatSeat(seatNumber)}
+                      </span>
+                    )}
+                  </div>
 
                   <div className="p-5 relative z-20">
                     <h2 className="text-lg font-display font-semibold uppercase text-slate-900 truncate">
@@ -511,18 +568,26 @@ export function StudentDirectory({
                     <p className="text-sm uppercase text-slate-600 truncate mt-0.5">
                       {student.schoolName.toUpperCase()}
                     </p>
-                    <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-1.5">
-                      <span className={`inline-flex items-center gap-1 font-semibold ${tier.textClass}`}>
-                        {tier.label === 'Pass' && <CheckCircle2 className="w-3.5 h-3.5" />}
-                        {tier.label === 'Eliminated' && <XCircle className="w-3.5 h-3.5" />}
-                        {tier.label === 'Neutral' && <MinusCircle className="w-3.5 h-3.5" />}
-                        {tier.label}
-                      </span>
-                      {student.visibility === 'private' && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>Private</span>
-                        </>
+                    <div className="flex items-center justify-between gap-2 mt-1.5">
+                      <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                        <span className={`inline-flex items-center gap-1 font-semibold ${tier.textClass}`}>
+                          {tier.label === 'Pass' && <CheckCircle2 className="w-3.5 h-3.5" />}
+                          {tier.label === 'Eliminated' && <XCircle className="w-3.5 h-3.5" />}
+                          {tier.label === 'Neutral' && <MinusCircle className="w-3.5 h-3.5" />}
+                          {tier.label}
+                        </span>
+                        {student.visibility === 'private' && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>Private</span>
+                          </>
+                        )}
+                      </div>
+                      {seatNumber !== null && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 border border-blue-200 text-xs font-mono font-semibold text-blue-800 shrink-0">
+                          <Hash className="w-3 h-3" />
+                          Seat {formatSeat(seatNumber)}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -539,52 +604,50 @@ export function StudentDirectory({
                     </div>
                   </div>
 
-                  {(canEdit || canDelete) && (
-                    <div className="flex items-center gap-1.5">
-                      {canDelete && isConfirming ? (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleConfirmDelete(student)}
-                            disabled={deletingId === student.id}
-                            className="px-2.5 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-md transition-colors cursor-pointer disabled:opacity-50"
-                          >
-                            {deletingId === student.id ? 'Removing...' : 'Confirm'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 rounded-md transition-colors cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <>
-                          {canEdit && (
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 group-hover:text-blue-800">
+                      <FileText className="w-3.5 h-3.5" />
+                      {sheetCount > 0
+                        ? `${sheetCount} ${sheetCount === 1 ? 'Sheet' : 'Sheets'}`
+                        : 'View Details'}
+                    </span>
+
+                    {canDelete && (
+                      <div
+                        className="flex items-center gap-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {isConfirming ? (
+                          <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              aria-label={`Edit ${student.name}`}
-                              onClick={() => onEditStudent(student)}
-                              className="p-2 text-slate-600 hover:text-slate-900 hover:bg-white/80 rounded-lg transition-colors cursor-pointer"
+                              onClick={() => handleConfirmDelete(student)}
+                              disabled={deletingId === student.id}
+                              className="px-2.5 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-md transition-colors cursor-pointer disabled:opacity-50"
                             >
-                              <Pencil className="w-4 h-4" />
+                              {deletingId === student.id ? 'Removing...' : 'Confirm'}
                             </button>
-                          )}
-                          {canDelete && (
                             <button
                               type="button"
-                              aria-label={`Remove ${student.name}`}
-                              onClick={() => setConfirmDeleteId(student.id)}
-                              className="p-2 text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 rounded-md transition-colors cursor-pointer"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              Cancel
                             </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  )}
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={`Remove ${student.name}`}
+                            onClick={() => setConfirmDeleteId(student.id)}
+                            className="p-2 text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </article>
             );
@@ -593,31 +656,44 @@ export function StudentDirectory({
       )}
 
       {/* Table View */}
-      {!loading && filteredStudents.length > 0 && viewMode === 'table' && (
+      {!loading && paginatedStudents.length > 0 && viewMode === 'table' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                  <th className="py-3 px-4">Seat</th>
                   <th className="py-3 px-4">Student</th>
                   <th className="py-3 px-4">School Name</th>
                   <th className="py-3 px-4">Standing</th>
                   <th className="py-3 px-4 text-right">Score</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
+                  {isAdmin && <th className="py-3 px-4 text-right">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-sm">
-                {filteredStudents.map((student) => {
+                {paginatedStudents.map((student) => {
                   const tier = getScoreTier(student.score, eliminatingScore);
-                  const canEdit =
-                    isAdmin ||
-                    student.visibility === 'directory' ||
-                    student.registeredBy === currentUserId;
+                  const seatNumber = hasValidSeatNumber(student.seatNumber)
+                    ? student.seatNumber
+                    : null;
                   const canDelete = isAdmin;
                   const isConfirming = confirmDeleteId === student.id;
 
                   return (
-                    <tr key={student.id} className={`${tier.rowBgClass} transition-colors`}>
+                    <tr
+                      key={student.id}
+                      onClick={() => onViewStudent(student)}
+                      className={`${tier.rowBgClass} transition-colors cursor-pointer`}
+                    >
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {seatNumber !== null ? (
+                          <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-xs font-mono font-semibold text-blue-800">
+                            #{formatSeat(seatNumber)}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-400 font-mono">—</span>
+                        )}
+                      </td>
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3 min-w-[180px]">
                           <StudentAvatar
@@ -639,9 +715,12 @@ export function StudentDirectory({
                       <td className="py-3 px-4 text-right font-mono font-semibold tabular-nums text-slate-900">
                         {student.score}
                       </td>
-                      <td className="py-3 px-4 text-right">
-                        {canEdit || canDelete ? (
-                          canDelete && isConfirming ? (
+                      {canDelete && (
+                        <td
+                          className="py-3 px-4 text-right"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {isConfirming ? (
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
@@ -660,33 +739,17 @@ export function StudentDirectory({
                               </button>
                             </div>
                           ) : (
-                            <div className="inline-flex items-center gap-1">
-                              {canEdit && (
-                                <button
-                                  type="button"
-                                  aria-label={`Edit ${student.name}`}
-                                  onClick={() => onEditStudent(student)}
-                                  className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md cursor-pointer"
-                                >
-                                  <Pencil className="w-4 h-4" />
-                                </button>
-                              )}
-                              {canDelete && (
-                                <button
-                                  type="button"
-                                  aria-label={`Remove ${student.name}`}
-                                  onClick={() => setConfirmDeleteId(student.id)}
-                                  className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-md cursor-pointer"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              )}
-                            </div>
-                          )
-                        ) : (
-                          <span className="text-xs text-slate-400">Read-only</span>
-                        )}
-                      </td>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${student.name}`}
+                              onClick={() => setConfirmDeleteId(student.id)}
+                              className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-md cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -694,6 +757,74 @@ export function StudentDirectory({
             </table>
           </div>
         </div>
+      )}
+
+      {/* Pagination Bar (10 students per page) */}
+      {!loading && filteredStudents.length > PAGE_SIZE && (
+        <nav
+          aria-label="Directory Pagination"
+          className="bg-white border border-slate-200 rounded-xl px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <p className="text-xs text-slate-600 text-center sm:text-left tabular-nums">
+            Showing <span className="font-semibold text-slate-900">{pageStartIndex + 1}</span>–
+            <span className="font-semibold text-slate-900">{pageEndIndex}</span> of{' '}
+            <span className="font-semibold text-slate-900">{filteredStudents.length}</span>{' '}
+            competitors
+          </p>
+
+          <div className="flex items-center justify-center sm:justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => handlePageChange(safePage - 1)}
+              disabled={safePage <= 1}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              Prev
+            </button>
+
+            <span className="sm:hidden px-2.5 text-xs font-mono tabular-nums text-slate-700">
+              Page {safePage} / {totalPages}
+            </span>
+
+            <div className="hidden sm:inline-flex items-center gap-1">
+              {buildPageNumbers(safePage, totalPages).map((entry, idx) =>
+                entry === 'ellipsis' ? (
+                  <span
+                    key={`ellipsis-${idx}`}
+                    aria-hidden="true"
+                    className="px-2 text-xs text-slate-400 select-none"
+                  >
+                    …
+                  </span>
+                ) : (
+                  <button
+                    key={entry}
+                    type="button"
+                    aria-current={entry === safePage ? 'page' : undefined}
+                    onClick={() => handlePageChange(entry)}
+                    className={`min-w-[32px] px-2.5 py-1.5 text-xs font-mono font-medium rounded-lg transition-colors cursor-pointer ${entry === safePage
+                      ? 'bg-blue-700 text-white shadow-xs'
+                      : 'text-slate-700 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-50'
+                      }`}
+                  >
+                    {entry}
+                  </button>
+                ),
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handlePageChange(safePage + 1)}
+              disabled={safePage >= totalPages}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              Next
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </nav>
       )}
     </section>
   );

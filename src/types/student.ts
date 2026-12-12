@@ -8,12 +8,27 @@ export const STUDENT_VALIDATION = {
   SCORE_MIN: 0,
   SCORE_MAX: 100,
   AVATAR_ID_MAX: 32,
-  AVATAR_ID_PATTERN: /^(avatar-[1-6]|custom-url|uploaded-image)$/,
+  AVATAR_ID_PATTERN: /^(logo|avatar-[1-6]|custom-url|uploaded-image)$/,
   IMAGE_URL_MAX: 80000,
   IMAGE_URL_PATTERN:
-    /^(\/src\/assets\/images\/student_avatar_[1-6]_[0-9]+\.jpg|https:\/\/[^\s]+|data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$/,
+    /^(\/favicon\.svg|\/src\/assets\/images\/student_avatar_[1-6]_[0-9]+\.jpg|https:\/\/[^\s]+|data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$/,
   VISIBILITIES: ['directory', 'private'] as const,
 } as const;
+
+export const DEFAULT_STUDENT_AVATAR = {
+  id: 'logo',
+  label: 'The Spark Logo',
+  url: '/favicon.svg',
+} as const;
+
+export const STOCK_HUMAN_AVATAR_PATTERN =
+  /^\/src\/assets\/images\/student_avatar_[1-6]_[0-9]+\.jpg$/;
+
+export function isDefaultLogoAvatar(src: string | null | undefined): boolean {
+  if (!src) return true;
+  const trimmed = src.trim();
+  return trimmed === DEFAULT_STUDENT_AVATAR.url || STOCK_HUMAN_AVATAR_PATTERN.test(trimmed);
+}
 
 export type StudentVisibility = (typeof STUDENT_VALIDATION.VISIBILITIES)[number];
 
@@ -56,11 +71,46 @@ export const SYSTEM_AVATARS: SystemAvatarOption[] = [
   },
 ];
 
+export const EXAM_SHEET_VALIDATION = {
+  TITLE_MIN: 1,
+  TITLE_MAX: 120,
+  FILE_NAME_MAX: 160,
+  DATA_URL_MAX: 900000,
+  MAX_PDF_BYTES: 650 * 1024,
+  ALLOWED_MIME_TYPES: [
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'application/pdf',
+  ] as const,
+} as const;
+
+export type ExamSheetMimeType = (typeof EXAM_SHEET_VALIDATION.ALLOWED_MIME_TYPES)[number];
+
+export interface ExamSheetRecord {
+  id: string;
+  title: string;
+  fileName: string;
+  mimeType: ExamSheetMimeType;
+  dataUrl: string;
+  uploadedBy: string;
+  createdAt: Timestamp | null;
+}
+
+export interface ExamSheetUploadInput {
+  title: string;
+  fileName: string;
+  mimeType: ExamSheetMimeType;
+  dataUrl: string;
+}
+
 export interface StudentRecord {
   id: string;
   name: string;
   schoolName: string;
   score: number;
+  seatNumber: number | null;
+  examSheetCount?: number;
   avatarId: string;
   profileImageUrl: string;
   visibility: StudentVisibility;
@@ -73,6 +123,7 @@ export interface StudentFormInput {
   name: string;
   schoolName: string;
   score: number;
+  seatNumber?: number | null;
   avatarId: string;
   profileImageUrl: string;
   visibility: StudentVisibility;
@@ -113,17 +164,26 @@ export function validateStudentInput(input: StudentFormInput): StudentValidation
   }
 
   if (!STUDENT_VALIDATION.AVATAR_ID_PATTERN.test(input.avatarId)) {
-    errors.profileImageUrl = 'Please upload an image, select a system portrait, or enter an HTTPS URL.';
+    errors.profileImageUrl = 'Please upload an image, use The Spark logo, or enter an HTTPS URL.';
   } else if (
     trimmedUrl.length === 0 ||
     trimmedUrl.length > STUDENT_VALIDATION.IMAGE_URL_MAX ||
     !STUDENT_VALIDATION.IMAGE_URL_PATTERN.test(trimmedUrl)
   ) {
     errors.profileImageUrl =
-      'Profile image must be an uploaded photo, system portrait, or valid https:// image URL.';
+      'Profile image must be an uploaded photo, The Spark logo, or a valid https:// image URL.';
   }
 
   return errors;
+}
+
+export function hasValidSeatNumber(seatNumber: unknown): seatNumber is number {
+  return typeof seatNumber === 'number' && Number.isInteger(seatNumber) && seatNumber >= 1;
+}
+
+export function formatSeatNumber(seatNumber: number, totalParticipants = 1): string {
+  const padLength = Math.max(2, String(Math.max(1, totalParticipants)).length);
+  return String(seatNumber).padStart(padLength, '0');
 }
 
 export type StandingStatus = 'Neutral' | 'Eliminated' | 'Pass';
@@ -170,54 +230,3 @@ export function getScoreTier(
     rowBgClass: 'bg-emerald-50/60 hover:bg-emerald-50/90',
   };
 }
-
-export const SAMPLE_STUDENTS: StudentFormInput[] = [
-  {
-    name: 'MAYA CHEN',
-    schoolName: 'CEDAR VALLEY ACADEMY',
-    score: 96,
-    avatarId: 'avatar-1',
-    profileImageUrl: SYSTEM_AVATARS[0].url,
-    visibility: 'directory',
-  },
-  {
-    name: 'DAVID OKAFOR',
-    schoolName: 'LAKEVIEW TECHNICAL HIGH',
-    score: 91,
-    avatarId: 'avatar-2',
-    profileImageUrl: SYSTEM_AVATARS[1].url,
-    visibility: 'directory',
-  },
-  {
-    name: 'ELENA NAVARRO',
-    schoolName: 'SUMMIT PREP SCHOOL',
-    score: 88,
-    avatarId: 'avatar-3',
-    profileImageUrl: SYSTEM_AVATARS[2].url,
-    visibility: 'directory',
-  },
-  {
-    name: 'ROHAN PATEL',
-    schoolName: 'LAKEVIEW TECHNICAL HIGH',
-    score: 94,
-    avatarId: 'avatar-4',
-    profileImageUrl: SYSTEM_AVATARS[3].url,
-    visibility: 'directory',
-  },
-  {
-    name: 'NORA BENNETT',
-    schoolName: 'CEDAR VALLEY ACADEMY',
-    score: 79,
-    avatarId: 'avatar-5',
-    profileImageUrl: SYSTEM_AVATARS[4].url,
-    visibility: 'directory',
-  },
-  {
-    name: 'SAMIR HADDAD',
-    schoolName: 'HARBORVIEW GRAMMAR SCHOOL',
-    score: 84,
-    avatarId: 'avatar-6',
-    profileImageUrl: SYSTEM_AVATARS[5].url,
-    visibility: 'directory',
-  },
-];

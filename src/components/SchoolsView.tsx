@@ -84,7 +84,49 @@ export function SchoolsView({
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile School Cards */}
+        <div className="sm:hidden divide-y divide-slate-200">
+          {schools.map((school) => (
+            <div key={school.schoolName} className="p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <p className="text-sm font-semibold uppercase text-slate-900">
+                  {school.schoolName.toUpperCase()}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onFilterBySchool(school.schoolName)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  View
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-xs">
+                <div>
+                  <span className="text-slate-500 block">Competitors</span>
+                  <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                    {school.count}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Mean</span>
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                    {school.meanScore.toFixed(1)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Top</span>
+                  <span className="font-mono font-semibold text-slate-800 tabular-nums">
+                    {school.topScore}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Desktop Table */}
+        <div className="hidden sm:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">

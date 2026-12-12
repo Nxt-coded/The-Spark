@@ -21,18 +21,24 @@
           "type": "number",
           "description": "Student numeric score between 0 and 100."
         },
+        "seatNumber": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 10000,
+          "description": "Unique randomly drawn seating/code number tied to the student."
+        },
         "avatarId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 32,
-          "pattern": "^(avatar-[1-6]|custom-url|uploaded-image)$",
-          "description": "Identifier for the selected system profile portrait, custom URL, or uploaded image."
+          "pattern": "^(logo|avatar-[1-6]|custom-url|uploaded-image)$",
+          "description": "Identifier for The Spark logo default, custom URL, or uploaded image."
         },
         "profileImageUrl": {
           "type": "string",
           "minLength": 1,
           "maxLength": 80000,
-          "pattern": "^(/src/assets/images/student_avatar_[1-6]_[0-9]+\\.jpg|https://[^\\s]+|data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$",
+          "pattern": "^(/favicon\\.svg|/src/assets/images/student_avatar_[1-6]_[0-9]+\\.jpg|https://[^\\s]+|data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$",
           "description": "URL path or compressed data URL for the student's profile image."
         },
         "visibility": {

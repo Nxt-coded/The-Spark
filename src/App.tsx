@@ -7,10 +7,10 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
-  Timestamp,
   updateDoc,
   where,
   writeBatch,
@@ -21,6 +21,7 @@ import { AdminSignInModal } from './components/AdminSignInModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SchoolsView } from './components/SchoolsView';
 import { ScoreSummaryView } from './components/ScoreSummaryView';
+import { StudentDetailModal } from './components/StudentDetailModal';
 import { StudentDirectory, type DirectoryScope } from './components/StudentDirectory';
 import { StudentRegistration, type RegistrationMode } from './components/StudentRegistration';
 import { TopBar, type AppView } from './components/TopBar';
@@ -31,18 +32,19 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
+  isAdminEmail,
   OperationType,
 } from './lib/firebase';
 import {
-  SAMPLE_STUDENTS,
-  SYSTEM_AVATARS,
+  DEFAULT_STUDENT_AVATAR,
+  type ExamSheetUploadInput,
   type StudentFormInput,
   type StudentRecord,
   type StudentVisibility,
 } from './types/student';
 
-const GUEST_STORAGE_KEY = 'scholarledger_guest_students_v1';
 const ELIMINATING_SCORE_KEY = 'scholarledger_eliminating_score_v1';
+const LOCAL_ADMIN_CREDENTIAL = 'futurelab@gmail.com';
 
 function loadEliminatingScore(): number | null {
   try {
@@ -53,69 +55,6 @@ function loadEliminatingScore(): number | null {
     return parsed;
   } catch {
     return null;
-  }
-}
-
-function buildInitialGuestStudents(): StudentRecord[] {
-  const now = Timestamp.now();
-  return SAMPLE_STUDENTS.map((s, idx) => ({
-    id: `local_sample_${idx + 1}`,
-    name: s.name,
-    schoolName: s.schoolName,
-    score: s.score,
-    avatarId: s.avatarId,
-    profileImageUrl: s.profileImageUrl,
-    visibility: s.visibility,
-    registeredBy: 'guest',
-    createdAt: now,
-    updatedAt: now,
-  }));
-}
-
-function loadGuestStudents(): StudentRecord[] {
-  try {
-    const raw = localStorage.getItem(GUEST_STORAGE_KEY);
-    if (!raw) return buildInitialGuestStudents();
-    const parsed = JSON.parse(raw) as Array<{
-      id: string;
-      name: string;
-      schoolName: string;
-      score: number;
-      avatarId: string;
-      profileImageUrl: string;
-      visibility: 'directory' | 'private';
-    }>;
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return buildInitialGuestStudents();
-    }
-    const now = Timestamp.now();
-    return parsed.map((item) => ({
-      ...item,
-      name: String(item.name ?? '').trim().toUpperCase(),
-      schoolName: String(item.schoolName ?? '').trim().toUpperCase(),
-      registeredBy: 'guest',
-      createdAt: now,
-      updatedAt: now,
-    }));
-  } catch {
-    return buildInitialGuestStudents();
-  }
-}
-
-function persistGuestStudents(records: StudentRecord[]): void {
-  try {
-    const serializable = records.map((r) => ({
-      id: r.id,
-      name: r.name,
-      schoolName: r.schoolName,
-      score: r.score,
-      avatarId: r.avatarId,
-      profileImageUrl: r.profileImageUrl,
-      visibility: r.visibility,
-    }));
-    localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(serializable));
-  } catch {
-    // Ignore storage quota issues
   }
 }
 
@@ -141,6 +80,7 @@ function StudentPlatform() {
   const [scope, setScope] = useState<DirectoryScope>('directory');
   const [selectedSchool, setSelectedSchool] = useState<string>('all');
   const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
+  const [viewingStudentId, setViewingStudentId] = useState<string | null>(null);
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [eliminatingScore, setEliminatingScore] = useState<number | null>(() =>
     loadEliminatingScore(),
@@ -159,13 +99,11 @@ function StudentPlatform() {
     }
   }, []);
 
-  const [guestStudents, setGuestStudents] = useState<StudentRecord[]>(() => loadGuestStudents());
   const [cloudStudents, setCloudStudents] = useState<StudentRecord[]>([]);
-  const [loadingStudents, setLoadingStudents] = useState(false);
+  const [loadingStudents, setLoadingStudents] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
 
-  const [canSeedSample, setCanSeedSample] = useState(false);
-  const [isSeedingSample, setIsSeedingSample] = useState(false);
   const [hasAdminDoc, setHasAdminDoc] = useState(false);
 
   useEffect(() => {
@@ -183,97 +121,111 @@ function StudentPlatform() {
     return unsubscribe;
   }, []);
 
-  const isAdmin = Boolean(
-    adminToken ||
-      (user?.email && user.email === ADMIN_EMAIL && user.emailVerified) ||
-      hasAdminDoc,
+  const isFirebaseAdmin = Boolean(
+    user && ((isAdminEmail(user.email) && user.emailVerified) || hasAdminDoc),
   );
+  const isAdmin = Boolean(adminToken || isFirebaseAdmin);
 
-  const loadStudents = useCallback(async () => {
-    if (!authReady || !user) {
-      setCloudStudents([]);
-      return;
-    }
+  useEffect(() => {
+    if (!authReady) return;
 
     setLoadingStudents(true);
     setLoadError(null);
 
-    try {
-      const studentsRef = collection(db, 'students');
-      const q =
-        scope === 'mine'
-          ? query(studentsRef, where('registeredBy', '==', user.uid), limit(100))
-          : query(studentsRef, where('visibility', '==', 'directory'), limit(100));
+    const studentsRef = collection(db, 'students');
+    const q =
+      user && scope === 'mine'
+        ? query(studentsRef, where('registeredBy', '==', user.uid), limit(500))
+        : isFirebaseAdmin
+          ? query(studentsRef, limit(500))
+          : query(studentsRef, where('visibility', '==', 'directory'), limit(500));
 
-      const snapshot = await getDocs(q);
-      const records: StudentRecord[] = snapshot.docs.map((snap) => {
-        const data = snap.data();
-        return {
-          id: snap.id,
-          name: String(data.name ?? '').trim().toUpperCase(),
-          schoolName: String(data.schoolName ?? '').trim().toUpperCase(),
-          score: typeof data.score === 'number' ? data.score : 0,
-          avatarId: String(data.avatarId ?? 'avatar-1'),
-          profileImageUrl: String(data.profileImageUrl ?? SYSTEM_AVATARS[0].url),
-          visibility: data.visibility === 'private' ? 'private' : 'directory',
-          registeredBy: String(data.registeredBy ?? ''),
-          createdAt: data.createdAt ?? null,
-          updatedAt: data.updatedAt ?? null,
-        };
-      });
-
-      setCloudStudents(records);
-    } catch (err) {
-      try {
-        handleFirestoreError(err, OperationType.LIST, 'students');
-      } catch (wrapped) {
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const records: StudentRecord[] = snapshot.docs
+          .filter((snap) => !snap.id.startsWith('stu_sample_'))
+          .map((snap) => {
+            const data = snap.data();
+            return {
+              id: snap.id,
+              name: String(data.name ?? '').trim().toUpperCase(),
+              schoolName: String(data.schoolName ?? '').trim().toUpperCase(),
+              score: typeof data.score === 'number' ? data.score : 0,
+              seatNumber:
+                typeof data.seatNumber === 'number' &&
+                Number.isInteger(data.seatNumber) &&
+                data.seatNumber >= 1
+                  ? data.seatNumber
+                  : null,
+              examSheetCount:
+                typeof data.examSheetCount === 'number' &&
+                Number.isInteger(data.examSheetCount) &&
+                data.examSheetCount >= 0
+                  ? data.examSheetCount
+                  : 0,
+              avatarId: String(data.avatarId ?? DEFAULT_STUDENT_AVATAR.id),
+              profileImageUrl: String(data.profileImageUrl ?? DEFAULT_STUDENT_AVATAR.url),
+              visibility: data.visibility === 'private' ? 'private' : 'directory',
+              registeredBy: String(data.registeredBy ?? ''),
+              createdAt: data.createdAt ?? null,
+              updatedAt: data.updatedAt ?? null,
+            };
+          });
+        setCloudStudents(records);
+        setLoadingStudents(false);
+        setLoadError(null);
+      },
+      (err) => {
+        setLoadingStudents(false);
         setLoadError(
-          wrapped instanceof Error ? wrapped.message : 'Failed to load student records.',
+          err instanceof Error
+            ? `Cloud Firestore connection error: ${err.message}`
+            : 'Unable to connect to Cloud Firestore. Please retry.',
         );
-      }
-    } finally {
-      setLoadingStudents(false);
-    }
-  }, [authReady, user, scope]);
+      },
+    );
 
-  const checkSeedPreference = useCallback(async () => {
-    if (!authReady || !user || !isAdmin) {
-      setCanSeedSample(false);
-      return;
+    if (!isAdmin && scope === 'mine') {
+      setScope('directory');
     }
 
-    const prefPath = `userPreferences/${user.uid}`;
-    try {
-      const prefSnap = await getDoc(doc(db, 'userPreferences', user.uid));
-      if (!prefSnap.exists()) {
-        setCanSeedSample(true);
-      } else {
-        setCanSeedSample(!Boolean(prefSnap.data().sampleSeeded));
-      }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.GET, prefPath);
-    }
-  }, [authReady, user, isAdmin]);
+    return () => unsubscribe();
+  }, [authReady, user, isFirebaseAdmin, isAdmin, scope, refreshTick]);
 
-  useEffect(() => {
-    if (!authReady || !user) return;
-    void loadStudents();
-    if (isAdmin) {
-      void checkSeedPreference();
-    } else {
-      setCanSeedSample(false);
-      if (scope === 'mine') {
-        setScope('directory');
-      }
+  const activeEditingStudent = useMemo(() => {
+    if (!editingStudent) return null;
+    return cloudStudents.find((s) => s.id === editingStudent.id) ?? editingStudent;
+  }, [editingStudent, cloudStudents]);
+
+  const activeViewingStudent = useMemo(() => {
+    if (!viewingStudentId) return null;
+    return cloudStudents.find((s) => s.id === viewingStudentId) ?? null;
+  }, [viewingStudentId, cloudStudents]);
+
+  const requireCloudAdminUser = (): User => {
+    if (!user) {
+      throw new Error(
+        `Please sign in with Google (${ADMIN_EMAIL}) to save changes to Cloud Firestore.`,
+      );
     }
-  }, [authReady, user, isAdmin, scope, loadStudents, checkSeedPreference]);
+    if (!isFirebaseAdmin) {
+      throw new Error(
+        `Signed in as ${user.email || 'unknown account'}, which does not have Cloud Firestore admin access. Please sign in as ${ADMIN_EMAIL}.`,
+      );
+    }
+    return user;
+  };
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
     setSigningIn(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const result = await signInWithPopup(auth, googleProvider);
       setShowAdminModal(false);
+      if (isAdminEmail(result.user.email)) {
+        setActiveView('admin');
+      }
     } catch (err) {
       setAuthError(
         err instanceof Error ? err.message : 'Unable to complete Google sign-in.',
@@ -284,24 +236,45 @@ function StudentPlatform() {
   };
 
   const handleAdminCredentialsSubmit = async (email: string, password: string) => {
-    const response = await fetch('/api/admin/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
-    });
+    const normalizedEmail = email.trim().toLowerCase();
 
-    const data = (await response.json().catch(() => ({}))) as {
-      token?: string;
-      email?: string;
-      error?: string;
-    };
-
-    if (!response.ok || !data.token) {
-      throw new Error(data.error || 'Invalid administrator email or password.');
+    let response: Response | null = null;
+    try {
+      response = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: normalizedEmail, password }),
+      });
+    } catch {
+      response = null;
     }
 
-    setAdminToken(data.token);
-    setAdminEmail(data.email || email.trim().toLowerCase());
+    if (response && (response.headers.get('content-type') || '').includes('application/json')) {
+      const data = (await response.json().catch(() => ({}))) as {
+        token?: string;
+        email?: string;
+        error?: string;
+      };
+
+      if (!response.ok || !data.token) {
+        throw new Error(data.error || 'Invalid administrator email or password.');
+      }
+
+      setAdminToken(data.token);
+      setAdminEmail(data.email || normalizedEmail);
+      setAuthError(null);
+      setShowAdminModal(false);
+      setActiveView('admin');
+      return;
+    }
+
+    // Fallback for static hosting (e.g. Firebase Hosting) where /api/admin/login is not served
+    if (normalizedEmail !== LOCAL_ADMIN_CREDENTIAL || password !== LOCAL_ADMIN_CREDENTIAL) {
+      throw new Error('Invalid administrator email or password.');
+    }
+
+    setAdminToken(`local_admin_${Date.now()}`);
+    setAdminEmail(LOCAL_ADMIN_CREDENTIAL);
     setAuthError(null);
     setShowAdminModal(false);
     setActiveView('admin');
@@ -318,62 +291,19 @@ function StudentPlatform() {
     }
     if (user) {
       await signOut(auth);
-      setCloudStudents([]);
     }
     setEditingStudent(null);
     setActiveView('directory');
   };
 
   const handleSaveStudent = async (data: StudentFormInput, editingId?: string) => {
-    if (!editingId && !isAdmin) {
-      throw new Error('Only administrators can register new students.');
-    }
+    const cloudUser = requireCloudAdminUser();
 
     const normalizedData: StudentFormInput = {
       ...data,
       name: data.name.trim().toUpperCase(),
       schoolName: data.schoolName.trim().toUpperCase(),
     };
-
-    if (!user) {
-      const now = Timestamp.now();
-      let updated: StudentRecord[];
-      if (editingId) {
-        updated = guestStudents.map((s) =>
-          s.id === editingId
-            ? {
-                ...s,
-                name: normalizedData.name,
-                schoolName: normalizedData.schoolName,
-                score: normalizedData.score,
-                avatarId: normalizedData.avatarId,
-                profileImageUrl: normalizedData.profileImageUrl,
-                visibility: isAdmin ? normalizedData.visibility : s.visibility,
-                updatedAt: now,
-              }
-            : s,
-        );
-      } else {
-        const newEntry: StudentRecord = {
-          id: createStudentDocId(),
-          name: normalizedData.name,
-          schoolName: normalizedData.schoolName,
-          score: normalizedData.score,
-          avatarId: normalizedData.avatarId,
-          profileImageUrl: normalizedData.profileImageUrl,
-          visibility: normalizedData.visibility,
-          registeredBy: 'admin',
-          createdAt: now,
-          updatedAt: now,
-        };
-        updated = [newEntry, ...guestStudents];
-      }
-      setGuestStudents(updated);
-      persistGuestStudents(updated);
-      setEditingStudent(null);
-      setActiveView('directory');
-      return;
-    }
 
     if (editingId) {
       const targetPath = `students/${editingId}`;
@@ -384,11 +314,9 @@ function StudentPlatform() {
           score: normalizedData.score,
           avatarId: normalizedData.avatarId,
           profileImageUrl: normalizedData.profileImageUrl,
+          visibility: normalizedData.visibility,
           updatedAt: serverTimestamp(),
         };
-        if (isAdmin) {
-          updatePayload.visibility = normalizedData.visibility;
-        }
         await updateDoc(doc(db, 'students', editingId), updatePayload);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, targetPath);
@@ -401,10 +329,11 @@ function StudentPlatform() {
           name: normalizedData.name,
           schoolName: normalizedData.schoolName,
           score: normalizedData.score,
+          seatNumber: null,
           avatarId: normalizedData.avatarId,
           profileImageUrl: normalizedData.profileImageUrl,
           visibility: normalizedData.visibility,
-          registeredBy: user.uid,
+          registeredBy: cloudUser.uid,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -414,141 +343,153 @@ function StudentPlatform() {
     }
 
     setEditingStudent(null);
-    setActiveView('directory');
-    await loadStudents();
+    setActiveView(editingId ? 'admin' : 'directory');
+  };
+
+  const handleAssignSeatNumber = async (studentId: string, seatNumber: number | null) => {
+    if (seatNumber !== null && (!Number.isInteger(seatNumber) || seatNumber < 1)) {
+      throw new Error('Seating number must be a valid positive whole number.');
+    }
+    requireCloudAdminUser();
+
+    if (seatNumber !== null) {
+      const latestSnap = await getDocs(query(collection(db, 'students'), limit(500)));
+      const takenInCloud = latestSnap.docs.find(
+        (snap) => snap.id !== studentId && snap.data().seatNumber === seatNumber,
+      );
+      if (takenInCloud) {
+        throw new Error(
+          `Seat #${seatNumber} was just claimed by another student. Please spin again from the updated pool.`,
+        );
+      }
+    }
+
+    const targetPath = `students/${studentId}`;
+    try {
+      await updateDoc(doc(db, 'students', studentId), {
+        seatNumber,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, targetPath);
+    }
   };
 
   const handleToggleVisibility = async (
     student: StudentRecord,
     nextVisibility: StudentVisibility,
   ) => {
-    if (!isAdmin) return;
-    if (!user) {
-      const now = Timestamp.now();
-      const updated = guestStudents.map((s) =>
-        s.id === student.id ? { ...s, visibility: nextVisibility, updatedAt: now } : s,
-      );
-      setGuestStudents(updated);
-      persistGuestStudents(updated);
-      return;
-    }
+    requireCloudAdminUser();
     const targetPath = `students/${student.id}`;
     try {
       await updateDoc(doc(db, 'students', student.id), {
         visibility: nextVisibility,
         updatedAt: serverTimestamp(),
       });
-      await loadStudents();
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, targetPath);
     }
   };
 
-  const handleDeleteStudent = async (student: StudentRecord) => {
-    if (!isAdmin) return;
-    if (!user) {
-      const updated = guestStudents.filter((s) => s.id !== student.id);
-      setGuestStudents(updated);
-      persistGuestStudents(updated);
-      return;
-    }
+  const handleUploadExamSheets = async (
+    studentId: string,
+    sheets: ExamSheetUploadInput[],
+  ) => {
+    const cloudUser = requireCloudAdminUser();
+    if (sheets.length === 0) return;
 
+    const sheetsRef = collection(db, 'students', studentId, 'examSheets');
+    try {
+      for (const sheet of sheets) {
+        const sheetId = `sheet_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+        await setDoc(doc(sheetsRef, sheetId), {
+          title: sheet.title,
+          fileName: sheet.fileName,
+          mimeType: sheet.mimeType,
+          dataUrl: sheet.dataUrl,
+          uploadedBy: cloudUser.uid,
+          createdAt: serverTimestamp(),
+        });
+      }
+      const latestSheets = await getDocs(sheetsRef);
+      await updateDoc(doc(db, 'students', studentId), {
+        examSheetCount: latestSheets.size,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `students/${studentId}/examSheets`);
+    }
+  };
+
+  const handleDeleteExamSheet = async (studentId: string, sheetId: string) => {
+    requireCloudAdminUser();
+    const sheetsRef = collection(db, 'students', studentId, 'examSheets');
+    try {
+      await deleteDoc(doc(sheetsRef, sheetId));
+      const latestSheets = await getDocs(sheetsRef);
+      await updateDoc(doc(db, 'students', studentId), {
+        examSheetCount: latestSheets.size,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `students/${studentId}/examSheets/${sheetId}`);
+    }
+  };
+
+  const handleDeleteStudent = async (student: StudentRecord) => {
+    requireCloudAdminUser();
     const targetPath = `students/${student.id}`;
     try {
+      const sheetDocs = await getDocs(collection(db, 'students', student.id, 'examSheets'));
+      if (!sheetDocs.empty) {
+        const batch = writeBatch(db);
+        sheetDocs.docs.forEach((snap) => batch.delete(snap.ref));
+        await batch.commit();
+      }
       await deleteDoc(doc(db, 'students', student.id));
-      setCloudStudents((prev) => prev.filter((s) => s.id !== student.id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, targetPath);
     }
   };
 
-  const handleSeedSampleRoster = async () => {
-    if (!user || !isAdmin || !canSeedSample || isSeedingSample) return;
-    setIsSeedingSample(true);
+  const handleDeleteAllStudents = async () => {
+    requireCloudAdminUser();
+    const latestSnap = await getDocs(query(collection(db, 'students'), limit(500)));
+    const idsToDelete = latestSnap.docs.map((snap) => snap.id);
+    if (idsToDelete.length === 0) return;
 
+    const CHUNK_SIZE = 400;
     try {
-      const batch = writeBatch(db);
-      for (let i = 0; i < SAMPLE_STUDENTS.length; i++) {
-        const sample = SAMPLE_STUDENTS[i];
-        const studentId = `stu_sample_${user.uid.slice(0, 8)}_${i + 1}`;
-        batch.set(doc(db, 'students', studentId), {
-          name: sample.name,
-          schoolName: sample.schoolName,
-          score: sample.score,
-          avatarId: sample.avatarId,
-          profileImageUrl: sample.profileImageUrl,
-          visibility: sample.visibility,
-          registeredBy: user.uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+      for (const studentId of idsToDelete) {
+        const sheetDocs = await getDocs(collection(db, 'students', studentId, 'examSheets'));
+        if (!sheetDocs.empty) {
+          const sheetBatch = writeBatch(db);
+          sheetDocs.docs.forEach((snap) => sheetBatch.delete(snap.ref));
+          await sheetBatch.commit();
+        }
       }
-
-      batch.set(doc(db, 'userPreferences', user.uid), {
-        uid: user.uid,
-        sampleSeeded: true,
-        updatedAt: serverTimestamp(),
-      });
-
-      await batch.commit();
-      setCanSeedSample(false);
-      await loadStudents();
+      for (let i = 0; i < idsToDelete.length; i += CHUNK_SIZE) {
+        const chunk = idsToDelete.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const studentId of chunk) {
+          batch.delete(doc(db, 'students', studentId));
+        }
+        await batch.commit();
+      }
+      setEditingStudent(null);
+      setViewingStudentId(null);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'students');
-    } finally {
-      setIsSeedingSample(false);
+      handleFirestoreError(err, OperationType.DELETE, 'students');
     }
   };
 
   const handleBulkImport = async (rows: ParsedImportRow[]) => {
-    if (!isAdmin) return;
+    const cloudUser = requireCloudAdminUser();
     const validRows = rows.filter((r) => r.action === 'add' || r.action === 'update');
     if (validRows.length === 0) return;
 
     let added = 0;
     let updated = 0;
-
-    if (!user) {
-      const now = Timestamp.now();
-      const nextList = [...guestStudents];
-
-      for (const row of validRows) {
-        if (row.action === 'update' && row.existingId) {
-          const idx = nextList.findIndex((s) => s.id === row.existingId);
-          if (idx !== -1) {
-            nextList[idx] = {
-              ...nextList[idx],
-              ...row.input,
-              updatedAt: now,
-            };
-            updated += 1;
-            continue;
-          }
-        }
-        nextList.unshift({
-          id: createStudentDocId(),
-          name: row.input.name,
-          schoolName: row.input.schoolName,
-          score: row.input.score,
-          avatarId: row.input.avatarId,
-          profileImageUrl: row.input.profileImageUrl,
-          visibility: row.input.visibility,
-          registeredBy: 'guest',
-          createdAt: now,
-          updatedAt: now,
-        });
-        added += 1;
-      }
-
-      setGuestStudents(nextList);
-      persistGuestStudents(nextList);
-      setRegistrationMode('single');
-      setActiveView('directory');
-      setImportNotice(
-        `Spreadsheet applied: ${added} new ${added === 1 ? 'student' : 'students'} added and ${updated} ${updated === 1 ? 'student' : 'students'} updated.`,
-      );
-      return;
-    }
 
     const CHUNK_SIZE = 400;
     try {
@@ -574,10 +515,11 @@ function StudentPlatform() {
               name: row.input.name,
               schoolName: row.input.schoolName,
               score: row.input.score,
+              seatNumber: null,
               avatarId: row.input.avatarId,
               profileImageUrl: row.input.profileImageUrl,
               visibility: row.input.visibility,
-              registeredBy: user.uid,
+              registeredBy: cloudUser.uid,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
@@ -594,31 +536,20 @@ function StudentPlatform() {
     setRegistrationMode('single');
     setActiveView('directory');
     setImportNotice(
-      `Spreadsheet imported: ${added} new ${added === 1 ? 'student' : 'students'} added and ${updated} ${updated === 1 ? 'student' : 'students'} updated.`,
+      `Cloud database updated: ${added} new ${added === 1 ? 'student' : 'students'} added and ${updated} ${updated === 1 ? 'student' : 'students'} updated.`,
     );
-    await loadStudents();
   };
 
   const handleBulkScoreUpdate = async (
     updates: Array<{ studentId: string; newScore: number }>,
   ) => {
-    if (!isAdmin || updates.length === 0) return;
+    requireCloudAdminUser();
+    if (updates.length === 0) return;
 
     const scoreById = new Map<string, number>();
     for (const item of updates) {
       const clamped = Math.min(100, Math.max(0, Math.round(item.newScore * 10) / 10));
       scoreById.set(item.studentId, clamped);
-    }
-
-    if (!user) {
-      const now = Timestamp.now();
-      const updatedList = guestStudents.map((s) => {
-        const nextScore = scoreById.get(s.id);
-        return nextScore !== undefined ? { ...s, score: nextScore, updatedAt: now } : s;
-      });
-      setGuestStudents(updatedList);
-      persistGuestStudents(updatedList);
-      return;
     }
 
     const entries = Array.from(scoreById.entries());
@@ -638,11 +569,9 @@ function StudentPlatform() {
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'students');
     }
-
-    await loadStudents();
   };
 
-  const activeStudents = user ? cloudStudents : guestStudents;
+  const activeStudents = cloudStudents;
 
   const existingSchools = useMemo(() => {
     return Array.from(
@@ -665,14 +594,12 @@ function StudentPlatform() {
   };
 
   const resolvedView: AppView =
-    activeView === 'admin' && !isAdmin
+    (activeView === 'admin' || activeView === 'register') && !isAdmin
       ? 'directory'
-      : activeView === 'register' && !isAdmin && !editingStudent
-        ? 'directory'
-        : activeView;
+      : activeView;
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 overflow-x-clip">
       <TopBar
         activeView={resolvedView}
         onNavigate={handleNavigate}
@@ -684,7 +611,7 @@ function StudentPlatform() {
         onSignOut={() => void handleSignOut()}
       />
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8 lg:py-10 space-y-6">
         {authError && (
           <div
             role="alert"
@@ -725,8 +652,8 @@ function StudentPlatform() {
         {resolvedView === 'directory' && (
           <StudentDirectory
             students={activeStudents}
-            loading={Boolean(user) && loadingStudents}
-            error={user ? loadError : null}
+            loading={loadingStudents}
+            error={loadError}
             currentUserId={user ? user.uid : 'guest'}
             isAuthenticated={Boolean(user)}
             isAdmin={isAdmin}
@@ -734,9 +661,6 @@ function StudentPlatform() {
             onScopeChange={setScope}
             selectedSchool={selectedSchool}
             onSelectSchool={setSelectedSchool}
-            canSeedSample={Boolean(user) && isAdmin && canSeedSample}
-            isSeedingSample={isSeedingSample}
-            onSeedSample={handleSeedSampleRoster}
             eliminatingScore={eliminatingScore}
             onRegisterClick={() => {
               if (!isAdmin) return;
@@ -750,32 +674,37 @@ function StudentPlatform() {
               setRegistrationMode('excel');
               setActiveView('register');
             }}
+            onViewStudent={(student) => setViewingStudentId(student.id)}
             onEditStudent={(student) => {
+              if (!isAdmin) return;
               setEditingStudent(student);
               setRegistrationMode('single');
               setActiveView('register');
             }}
             onDeleteStudent={handleDeleteStudent}
-            onRetry={() => void loadStudents()}
+            onRetry={() => setRefreshTick((n) => n + 1)}
           />
         )}
 
-        {resolvedView === 'register' && (isAdmin || editingStudent !== null) && (
+        {resolvedView === 'register' && isAdmin && (
           <StudentRegistration
             existingStudents={activeStudents}
             existingSchools={existingSchools}
             currentUserId={user ? user.uid : 'guest'}
             isAdmin={isAdmin}
-            editingStudent={editingStudent}
+            editingStudent={activeEditingStudent}
             eliminatingScore={eliminatingScore}
             mode={registrationMode}
             onModeChange={setRegistrationMode}
             onSubmit={handleSaveStudent}
+            onAssignSeatNumber={handleAssignSeatNumber}
+            onUploadExamSheets={handleUploadExamSheets}
+            onDeleteExamSheet={handleDeleteExamSheet}
             onBulkImport={handleBulkImport}
             onCancel={() => {
               setEditingStudent(null);
               setRegistrationMode('single');
-              setActiveView('directory');
+              setActiveView(editingStudent ? 'admin' : 'directory');
             }}
           />
         )}
@@ -785,6 +714,7 @@ function StudentPlatform() {
             students={activeStudents}
             eliminatingScore={eliminatingScore}
             isAdmin={isAdmin}
+            onViewStudent={(student) => setViewingStudentId(student.id)}
             onRegisterClick={() => {
               if (!isAdmin) return;
               setEditingStudent(null);
@@ -812,12 +742,12 @@ function StudentPlatform() {
         {resolvedView === 'admin' && isAdmin && (
           <AdminAreaView
             students={activeStudents}
-            adminEmail={adminEmail || user?.email || ADMIN_EMAIL}
+            adminEmail={user?.email || adminEmail || ADMIN_EMAIL}
+            isCloudConnected={isFirebaseAdmin}
+            onConnectCloud={handleGoogleSignIn}
+            connectingCloud={signingIn}
             eliminatingScore={eliminatingScore}
             onEliminatingScoreChange={handleEliminatingScoreChange}
-            canSeedSample={Boolean(user) && canSeedSample}
-            isSeedingSample={isSeedingSample}
-            onSeedSample={handleSeedSampleRoster}
             onRegisterClick={() => {
               setEditingStudent(null);
               setRegistrationMode('single');
@@ -829,16 +759,36 @@ function StudentPlatform() {
               setActiveView('register');
             }}
             onBulkScoreUpdate={handleBulkScoreUpdate}
+            onViewStudent={(student) => setViewingStudentId(student.id)}
             onEditStudent={(student) => {
+              if (!isAdmin) return;
               setEditingStudent(student);
               setRegistrationMode('single');
               setActiveView('register');
             }}
             onToggleVisibility={handleToggleVisibility}
             onDeleteStudent={handleDeleteStudent}
+            onDeleteAllStudents={handleDeleteAllStudents}
           />
         )}
       </main>
+
+      <StudentDetailModal
+        student={activeViewingStudent}
+        totalParticipants={activeStudents.length}
+        eliminatingScore={eliminatingScore}
+        isAdmin={isAdmin}
+        onClose={() => setViewingStudentId(null)}
+        onEditStudent={
+          isAdmin
+            ? (student) => {
+                setEditingStudent(student);
+                setRegistrationMode('single');
+                setActiveView('register');
+              }
+            : undefined
+        }
+      />
 
       <AdminSignInModal
         isOpen={showAdminModal}

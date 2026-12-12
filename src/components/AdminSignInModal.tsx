@@ -76,7 +76,7 @@ export function AdminSignInModal({
       }}
     >
       <div
-        className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden"
+        className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white border border-slate-200 rounded-2xl shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-6 py-5 border-b border-slate-200 flex items-start justify-between gap-4">
@@ -106,7 +106,35 @@ export function AdminSignInModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <div className="px-6 pt-5 pb-2 space-y-3">
+          <button
+            type="button"
+            disabled={submitting || googleSigningIn}
+            onClick={() => void onGoogleSignIn()}
+            className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            {googleSigningIn
+              ? 'Connecting Google Account...'
+              : 'Sign in with Google (Cloud Firestore Admin)'}
+          </button>
+          <p className="text-[11px] text-center text-slate-500">
+            Use <span className="font-mono text-slate-700">peterotixx@gmail.com</span> to manage
+            students directly in Cloud Firestore.
+          </p>
+          <div className="relative py-1">
+            <div className="absolute inset-0 flex items-center" aria-hidden="true">
+              <div className="w-full border-t border-slate-200" />
+            </div>
+            <div className="relative flex justify-center">
+              <span className="bg-white px-2.5 text-[11px] font-medium text-slate-400">
+                or sign in with email &amp; password
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <form onSubmit={handleSubmit} className="px-6 pt-2 pb-6 space-y-4">
           {error && (
             <div
               role="alert"
@@ -184,25 +212,13 @@ export function AdminSignInModal({
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
             >
               <ShieldCheck className="w-4 h-4" />
               {submitting ? 'Signing in...' : 'Sign in'}
             </button>
           </div>
         </form>
-
-        <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3">
-          <span className="text-xs text-slate-500">Cloud Firestore sync account</span>
-          <button
-            type="button"
-            disabled={submitting || googleSigningIn}
-            onClick={() => void onGoogleSignIn()}
-            className="text-xs font-medium text-blue-700 hover:text-blue-800 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            {googleSigningIn ? 'Connecting Google...' : 'Sign in with Google'}
-          </button>
-        </div>
       </div>
     </div>
   );
